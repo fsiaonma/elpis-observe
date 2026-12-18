@@ -3,6 +3,9 @@ import { RouterView } from 'vue-router';
 import { IS_MOCK, resetDemoData } from './api';
 import { t } from './lib/i18n';
 
+const base = import.meta.env.BASE_URL || '/';
+const homeHref = base.endsWith('/demo/') ? base.slice(0, -'demo/'.length) : '../';
+
 async function reset(): Promise<void> {
   await resetDemoData();
   window.location.reload();
@@ -11,6 +14,7 @@ async function reset(): Promise<void> {
 
 <template>
   <div v-if="IS_MOCK" class="demo-banner" role="status">
+    <a class="demo-home" :href="homeHref">{{ t('demo.home') }}</a>
     <span class="demo-badge">{{ t('demo.badge') }}</span>
     <span class="demo-text">{{ t('demo.banner') }}</span>
     <button type="button" class="demo-reset" @click="reset">{{ t('demo.reset') }}</button>
@@ -33,6 +37,15 @@ async function reset(): Promise<void> {
   color: #e2e8f0;
   font-size: 12px;
   line-height: 1.4;
+}
+.demo-home {
+  color: #cbd5e1;
+  text-decoration: none;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+.demo-home:hover {
+  color: #5eead4;
 }
 .demo-badge {
   padding: 1px 7px;

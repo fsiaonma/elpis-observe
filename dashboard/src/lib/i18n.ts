@@ -88,6 +88,7 @@ const en = {
   // API errors
   'api.networkError': 'Unable to connect to the server. Make sure it is running.',
   'api.requestFailed': 'Request failed (HTTP {status})',
+  'demo.home': '← Home',
   'demo.badge': 'Demo',
   'demo.banner': 'Static preview with built-in mock data. Edits live in memory only and reset on refresh.',
   'demo.reset': 'Reset data',
@@ -685,6 +686,7 @@ const zh: Record<MessageKey, MessageEntry> = {
   // API errors
   'api.networkError': '无法连接到 Server，请确认服务已启动',
   'api.requestFailed': '请求失败（HTTP {status}）',
+  'demo.home': '← 返回官网',
   'demo.badge': '演示模式',
   'demo.banner': '当前为静态体验版，使用内置示例数据；所有修改仅保存在当前会话，刷新页面后恢复。',
   'demo.reset': '重置数据',
