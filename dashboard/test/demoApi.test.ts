@@ -9,7 +9,15 @@ describe('demoApi', () => {
 
   it('serves seeded projects, analytics, documents, and compare data', async () => {
     const projects = await mockRequest<Project[]>('GET', '/projects');
-    expect(projects.length).toBe(3);
+    expect(projects.length).toBe(4);
+    expect(projects[0]?.id).toBe('kb-ai-radar');
+    expect(projects[0]?.name).toBe('ai-radar');
+
+    const aiRadarAnalytics = await mockRequest<Analytics>('GET', '/projects/kb-ai-radar/analytics');
+    expect(aiRadarAnalytics.summary.totalRequests).toBe(37);
+    const aiRadarDocs = await mockRequest<DocumentAnalysis>('GET', '/projects/kb-ai-radar/documents');
+    expect(aiRadarDocs.summary.totalDocuments).toBe(2);
+    expect(aiRadarDocs.summary.totalChunks).toBe(629);
 
     const analytics = await mockRequest<Analytics>('GET', '/projects/kb-product-docs/analytics');
     expect(analytics.summary.totalRequests).toBeGreaterThan(20);
@@ -52,7 +60,7 @@ describe('demoApi', () => {
     expect(pricing.prices.some((p) => p.model === 'gpt-4o')).toBe(true);
 
     resetDemoState();
-    expect((await mockRequest<Project[]>('GET', '/projects')).length).toBe(3);
+    expect((await mockRequest<Project[]>('GET', '/projects')).length).toBe(4);
     expect((await mockRequest<{ currency: string }>('GET', '/settings/pricing')).currency).toBe('USD');
   });
 

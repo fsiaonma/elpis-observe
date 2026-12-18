@@ -22,6 +22,7 @@ import {
   type UploadReport,
 } from '../api';
 import { t } from '../lib/i18n';
+import aiRadarRaw from './aiRadarData.json';
 
 type Query = Record<string, string | number | boolean | undefined | null>;
 
@@ -220,7 +221,16 @@ function createInitialState(): DemoState {
     { model: 'deepseek-chat', inputPerMillion: 0.27, outputPerMillion: 1.1, updatedAt: now - 4 * DAY },
   ];
 
+  const aiRadar = JSON.parse(JSON.stringify(aiRadarRaw)) as {
+    project: Omit<ProjectRecord, 'uploads'>;
+    traces: StoredTrace[];
+  };
+
   const projects: ProjectRecord[] = [
+    {
+      ...aiRadar.project,
+      uploads: [],
+    },
     {
       id: 'kb-product-docs',
       kbId: 'elpis-kb-prod-docs',
@@ -336,7 +346,7 @@ function createInitialState(): DemoState {
     },
   ];
 
-  const traces: StoredTrace[] = [];
+  const traces: StoredTrace[] = [...aiRadar.traces];
 
   const ragQueries = [
     { q: '如何在 Docker Compose 里持久化 SQLite 数据卷？', doc: 'deployment-docker-k8s.pdf', docId: 'doc-04', page: 8, answer: '在 `docker-compose.yml` 中将宿主机目录或命名卷挂载到容器的 `/data` 目录，并设置 `DATABASE_PATH=/data/observe.db`。', snippet: '使用命名卷 `observe-data:/data` 可在容器重建后保留 SQLite 数据库文件（含 WAL 文件）。建议同时配置 `BIND_HOST=127.0.0.1`。' },
