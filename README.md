@@ -1,167 +1,268 @@
+<div align="center">
+
 # elpis-observe
 
-上传 Elpis 项目采集的 Trace 文件，在浏览器里查看每次运行的完整执行过程和统计。
+**Trace observability with nothing invented.**
 
-Elpis 自己负责采集（Agent 的 `TraceService`、RAG 的 `RagTraceBuilder` 都会把 Trace 写成 JSON 文件）。本平台不采集数据，只做三件事：**导入这些文件、存起来、可视化**。
+A lightweight, self-hosted observability platform for Agent and RAG traces produced by [`@fsiaonma/elpis`](https://github.com/fsiaonma/elpis) and `elpis-rag`.<br />
+Store everything in a single SQLite file and inspect every span, latency, retrieval hit, document chunk, token, and cost in your browser.
 
-- **Trace Detail**：执行链路树 + 时间线，逐步查看输入、输出、错误、Token、检索命中的文档片段
-- **Overview / Analytics**：请求量、成功率、耗时分位、Token 与成本、按模型和步骤类型的分布、最慢请求、错误排行
-- **Traces**：搜索、筛选、排序、分页
-- **Projects**：按项目隔离数据
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![NestJS](https://img.shields.io/badge/NestJS-12-E0234E?logo=nestjs&logoColor=white)](https://nestjs.com/)
+[![Vue 3](https://img.shields.io/badge/Vue-3.5-4FC08D?logo=vue.js&logoColor=white)](https://vuejs.org/)
+[![SQLite](https://img.shields.io/badge/SQLite-WAL-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
+[![Deploy Site & Demo](https://github.com/fsiaonma/elpis-observe/actions/workflows/pages.yml/badge.svg)](https://github.com/fsiaonma/elpis-observe/actions/workflows/pages.yml)
 
-## 快速开始
+[Live Demo](https://fsiaonma.github.io/elpis-observe/demo/) · [Website](https://fsiaonma.github.io/elpis-observe/) · [Quick Start](#quick-start) · [API Reference](#api-reference) · [Issues](https://github.com/fsiaonma/elpis-observe/issues)
 
-需要 Node.js 20 以上（开发时使用 22）。
+**English** · [简体中文](./README.zh-CN.md)
+
+<br />
+
+<a href="https://fsiaonma.github.io/elpis-observe/demo/">
+  <img src="docs/assets/demo-preview.png" alt="elpis-observe dashboard preview showing trace overview, retrieval metrics, latency attribution, and cost estimates" width="960" />
+</a>
+
+</div>
+
+---
+
+## Why elpis-observe?
+
+Elpis handles trace collection on its own—Agent's `TraceService` and RAG's `RagTraceBuilder` write JSON files directly. **elpis-observe** injects no SDK, mutates no payload, and does just three things: **import, store, and visualize**.
+
+| Principle | Behavior |
+| --- | --- |
+| **Verbatim records** | Raw payloads are stored untouched in SQLite with SHA-256 content hashes and idempotent import (keyed by project + Trace ID). Download original JSON from any trace detail page. |
+| **Honest timings** | RAG steps use exact `startTime` / `endTime`. Agent steps log on completion (`0 ms`), so inferred durations use the gap since the previous step, prefixed with `~` and explicitly labeled. |
+| **Explicit costs** | Zero built-in prices. Configure per-1M token rates in Settings. Unpriced usage displays as **Unknown** (never `0`); partial pricing shows `≥ amount`; default-model estimates are tagged `est.`. |
+| **Local-first** | No accounts, no login, no external database, and no outbound telemetry. Binds to `127.0.0.1:8082` by default in both Node.js and Docker Compose. |
+
+## Features
+
+- **Trace Detail** — Interactive execution tree and timeline waterfall. Inspect inputs, outputs, errors, tokens, and retrieved document hits. Delegated Agent child runs (`delegation`) link automatically to their parent regardless of upload order.
+- **Overview & Analytics** — Live aggregation over root traces: request volume, success rate, P50/P95/P99 latency, latency attribution, retrieval score distribution, token usage & cost, breakdowns by model and span category, slowest requests, top errors, and timezone-aligned time buckets.
+- **Documents & Chunks** — Inspect `elpis-rag` indexing status, chunk length distribution (min/max/P50/P95 and histogram), retrieval hit coverage, and dirty-chunk samples containing control characters (such as PDF parsing artifacts).
+- **Compare Knowledge Bases** — Compare multiple knowledge bases side by side with highlighted configuration diffs, latency charts, Top-1 score, zero-hit rate, and chunk coverage.
+- **Upload & Local Sync** — Drag and drop `.json` / `.jsonl` files or entire folders with per-file reports, auto-route traces by `knowledgeBaseId`, or trigger a one-click read-only sync against a local `elpis-rag/data` directory.
+- **Traces & Settings** — Search, filter, sort, and paginate traces (with an optional toggle to include delegated child runs). Configure `USD` / `CNY` currency, per-model pricing, project default model, and manual data purge.
+- **Bilingual UI** — Built-in English (default) and Simplified Chinese interface switcher.
+
+## Live Demo
+
+Try the interactive preview in your browser—no backend required:
+
+**[https://fsiaonma.github.io/elpis-observe/demo/](https://fsiaonma.github.io/elpis-observe/demo/)**
+
+The demo runs entirely client-side with bundled sample data (including Agent + RAG workspaces and side-by-side comparison). Changes stay in memory and reset on refresh.
+
+## Quick Start
+
+### Node.js
+
+Requires **Node.js 20+** (developed on Node.js 22).
 
 ```bash
+git clone https://github.com/fsiaonma/elpis-observe.git
+cd elpis-observe
 npm install
 npm run build
-npm start          # http://localhost:8082
+npm start          # http://127.0.0.1:8082
 ```
 
-打开页面后新建一个项目，进入「上传数据」，把 Trace 文件或整个目录拖进去即可。
+Open `http://127.0.0.1:8082`, create a project (or sync a local `elpis-rag/data` directory), go to **Upload**, and drop trace files or an entire folder.
 
-开发模式（Server 监听 8082，Dashboard 由 Vite 提供在 5173 并代理 `/api`）：
+### Docker Compose
 
 ```bash
+docker compose up -d --build     # http://127.0.0.1:8082
+```
+
+A single container serves both the API and the Dashboard, persists the SQLite database in the `observe-data` volume (`/data/observe.db`), and exposes a built-in `/api/health` health check.
+
+### Development & Testing
+
+```bash
+# Development mode: NestJS API on :8082, Vite Dashboard on :5173 (proxies /api)
 npm run dev
+
+# Run the interactive mock dashboard locally (no backend)
+npm run dev:demo -w dashboard
+
+# Build the static mock demo bundle
+npm run build:demo
+
+# Run all tests (Server: 42 via node --test, Dashboard: 43 via vitest)
+npm test
 ```
 
-测试：
+> [!WARNING]
+> **No authentication is built in.** Anyone who can reach the listening port can read and delete data. Both local runs and Docker Compose bind to `127.0.0.1` by default. To expose the service on a LAN, set `HOST=0.0.0.0` (Node.js) or `BIND_HOST=0.0.0.0` (Docker Compose) **only** on a trusted network or behind an authenticating reverse proxy.
 
-```bash
-npm test           # Server 42 个（node --test）+ Dashboard 37 个（vitest）
-```
+## Supported Inputs & Ingestion
 
-### Docker
-
-```bash
-docker compose up -d --build     # http://localhost:8082
-```
-
-一个容器同时提供 API 和 Dashboard，SQLite 数据库放在 `observe-data` 卷里（容器内 `/data/observe.db`），带 `/api/health` 健康检查。
-
-> 平台**没有登录功能**，任何能访问到端口的人都能查看和删除数据。因此本地运行和 compose 默认都只监听 `127.0.0.1`。要开放给局域网，设置 `HOST=0.0.0.0`（本地）或 `BIND_HOST=0.0.0.0`（compose），并确保网络可信或在前面加一层带认证的反向代理。
-
-## 支持的文件
-
-| 来源 | Elpis 写到哪里 | 识别依据 |
+| Source | Default Location in Elpis | Detection |
 | --- | --- | --- |
-| **Agent Trace**（`@fsiaonma/elpis` 的 `TraceService`） | 配置项 `ai.store.trace` 指向的目录，默认 `.elpis/trace/<runId>.json` | 有 `runId` 和 `steps` |
-| **RAG Trace**（elpis-rag 的 `RagTraceBuilder`） | `data/rag-traces/<traceId>.json` | 有 `traceId` 和 `steps` |
+| **Agent Trace** (`@fsiaonma/elpis` `TraceService`) | `ai.store.trace` (default `.elpis/trace/<runId>.json`) | Contains `runId` and `steps` |
+| **RAG Trace** (`elpis-rag` `RagTraceBuilder`) | `data/rag-traces/<traceId>.json` | Contains `traceId` and `steps` |
+| **Local Directory Sync** (`elpis-rag`) | `elpis-rag/data/` (`knowledge-bases/`, `documents/`, `rag-traces/`) | Read-only scan via `/api/sync` |
 
-文件可以是：单条记录的 `.json`、记录数组、`{ success, data }` 响应包装（把 Elpis 的 Trace 查询接口响应另存为文件）、每行一条记录的 `.jsonl`。可以一次选多个文件或整个目录，非 `.json` / `.jsonl` 文件会被忽略。**不支持 zip**，请先解压。
+**Accepted file formats:** single `.json` object, JSON array of records, `{ success, data }` API response envelope, or `.jsonl` (one record per line). You can select multiple files or an entire directory; non-`.json` / `.jsonl` files are ignored. **`.zip` archives are not supported**—extract them first.
 
-导入规则：
+**Import rules:**
 
-- **幂等**：以「项目 + Trace ID」为键。重复上传相同内容会跳过（未变化）；内容变了（例如运行结束后重新导出）会更新。
-- **逐文件报告**：某个文件损坏或格式不对不影响其他文件，原因会列在上传结果里。
-- **父子运行**：Agent 的 `delegation` 步骤带 `childRunId`，子运行的文件上传后会自动关联到父运行，上传顺序无关。子运行默认不计入「请求」，避免重复统计。
-- **原样保存**：原始记录完整保存，可在 Trace 详情页下载。
+- **Idempotent:** Keyed by `(project, traceId)` with SHA-256 content hashing. Unchanged uploads are skipped; modified records (e.g., re-exported after completion) replace the stored trace.
+- **Isolated errors:** A malformed file or record never fails the rest of the batch. Detailed reasons are returned in the per-file upload report.
+- **Parent-child runs:** Agent `delegation` steps carry `childRunId`. Child runs automatically attach to their parent regardless of upload order, and are excluded from root request counts by default to avoid double-counting.
+- **Auto-routing:** `POST /api/uploads/auto` routes traces into projects by `knowledgeBaseId`, automatically creating a placeholder knowledge base if needed.
+- **Raw preservation:** Original JSON records are stored verbatim and can be downloaded from any trace detail page.
 
-## 数据口径
+### CLI Examples
 
-这些是由采集数据本身决定的，界面上都有相应标注。
-
-**状态**
-
-| 状态 | 含义 |
-| --- | --- |
-| 成功 | Agent：有最终 `output`。RAG：所有步骤 `ok` |
-| 失败 | RAG：有步骤 `status = error` |
-| 未完成 | Agent：没有 `output`。可能是出错中止，也可能是导出时还在执行，采集数据里无法区分 |
-| 已拦截 | Agent：被 Guardrail 拦截 |
-
-Agent 运行中某个工具失败、但最后仍给出了答案的，状态是「成功」，同时标出失败步骤数。
-
-**耗时**
-
-- RAG 步骤记录了 `startTime` / `endTime`，耗时是准确的。
-- Agent 步骤只在完成时打点（`startedAt === endedAt`），记录的耗时为 0。平台用「距上一步结束的间隔」作为近似值，界面上以 `~` 开头并注明是推算。`delegation` 步骤有真实的起止时间。
-- Trace 总耗时 = 最后一步结束时间 − 开始时间。
-- 分位数（P50 / P95 / P99）用最近秩法，在所选时间范围内的全部根 Trace 上计算。
-
-**Token 与成本**
-
-- Token 取自采集数据：Agent 的 `plan` 步骤 `usage`，RAG 的 `LLM Generation` 步骤 `output.usage`。没有记录的显示为「未记录」，不当作 0。
-- 平台**不内置任何价格**。在 Settings 里按模型配置每百万 Token 的输入 / 输出单价后才会计算成本。
-- 没有单价的用量显示为**「未知」**，不会算成 0；一部分有单价、一部分没有时显示 `≥ 金额`。
-- Agent Trace 不记录模型名。可以给项目设置「默认模型」，这部分用量按默认模型的单价估算，并带「估」标记。
-
-**敏感数据**
-
-脱敏在采集端完成。例如 elpis-rag 把 Prompt 记为 `{ "redacted": true }`，平台只显示「已脱敏」，没有也不会还原原文。平台不对内容做二次处理，采集到什么就保存和展示什么；访问日志不记录请求体。
-
-## 配置
-
-环境变量，全部可选（见 `.env.example`）。
-
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `PORT` | `8082` | 监听端口 |
-| `HOST` | `127.0.0.1` | 监听地址（Docker 镜像内为 `0.0.0.0`） |
-| `DATABASE_PATH` | `./data/observe.db` | SQLite 文件 |
-| `DASHBOARD_DIR` | `dashboard/dist` | Dashboard 构建产物；目录不存在时只提供 API |
-| `MAX_FILE_MB` | `32` | 单个上传文件的大小上限 |
-| `MAX_FILES_PER_UPLOAD` | `200` | 单次请求的文件数上限（界面会自动分批） |
-| `RATE_LIMIT_PER_MINUTE` | `600` | 每个 IP 每分钟的 API 请求数 |
-| `UPLOAD_RATE_LIMIT_PER_MINUTE` | `120` | 每个 IP 每分钟的上传请求数 |
-| `CORS_ORIGIN` | 空 | 允许跨域的来源；Dashboard 与 API 同源，一般不需要 |
-| `BIND_HOST` | `127.0.0.1` | 仅 compose：端口绑定的宿主机地址 |
-
-## API
-
-响应统一为 `{ "success": true, "data": … }` 或 `{ "success": false, "code": …, "message": … }`。
-
-| 方法与路径 | 说明 |
-| --- | --- |
-| `GET /api/health` | 健康检查（会实际查询数据库） |
-| `GET` `POST /api/projects` | 项目列表（含统计）/ 新建 |
-| `GET` `PATCH` `DELETE /api/projects/:id` | 查看 / 修改（名称、描述、默认模型）/ 删除项目及其全部数据 |
-| `POST /api/projects/:id/uploads` | 上传文件，`multipart/form-data`，字段名 `files`，可多个 |
-| `GET /api/projects/:id/uploads`、`…/uploads/:uploadId` | 上传记录与逐文件结果 |
-| `GET /api/projects/:id/traces` | 列表。参数：`q` `status` `source` `name` `model` `hasError` `includeChildren` `from` `to` `sort` `order` `page` `pageSize` |
-| `GET /api/projects/:id/filters` | 列表筛选项（名称、来源、模型） |
-| `GET` `DELETE /api/projects/:id/traces/:traceId` | Trace 详情（含全部 Span）/ 删除 |
-| `GET /api/projects/:id/traces/:traceId/raw` | 下载上传时的原始记录 |
-| `GET /api/projects/:id/analytics` | 统计。参数：`from` `to` `tzOffsetMinutes` |
-| `POST /api/projects/:id/purge` | 清理数据：`{ "before": 毫秒时间戳 }` 或 `{ "all": true }` |
-| `GET /api/settings/pricing` | 货币与模型单价 |
-| `PUT /api/settings/pricing/currency` | 设置货币（`USD` / `CNY`） |
-| `PUT` `DELETE /api/settings/pricing/models/:model` | 设置 / 删除某个模型的单价 |
-
-命令行上传一个目录：
+Batch-upload a directory of traces into a project:
 
 ```bash
-PROJECT=<项目 ID>
+PROJECT=<PROJECT_ID>
 find .elpis/trace -name '*.json' -print0 \
-  | xargs -0 -n 50 sh -c 'curl -sS "http://localhost:8082/api/projects/'$PROJECT'/uploads" $(printf -- "-F files=@%s " "$@")' _
+  | xargs -0 -n 50 sh -c 'curl -sS "http://127.0.0.1:8082/api/projects/'"$PROJECT"'/uploads" $(printf -- "-F files=@%s " "$@")' _
 ```
 
-## 结构
+Auto-route RAG traces by `knowledgeBaseId`:
 
-```
-server/      NestJS + better-sqlite3
-  src/ingest/normalize.ts    两种采集格式 → 统一的 Trace / Span 模型（新增格式从这里扩展）
-  src/ingest/                导入：解析、幂等写入、上传报告
-  src/traces/                列表、详情、清理
-  src/analytics/             统计聚合
-  src/settings/              模型单价与成本计算
-  src/db/                    建表与迁移
-  test/                      归一化与 API 测试（真实数据库，校验落库与查询结果）
-dashboard/   Vue 3 + Vue Router + ECharts，Vite 构建
-  src/pages/                 Projects / Overview / Traces / TraceDetail / Upload / Analytics / Settings
-  src/components/            SpanTree（链路树 + 时间线）、SpanDetail、HitsTable、JsonNode …
-  test/                      工具函数、组件、页面测试
+```bash
+curl -sS -F "files=@data/rag-traces/trace-001.json" http://127.0.0.1:8082/api/uploads/auto
 ```
 
-数据表：`projects`、`uploads`、`traces`（含原始记录和内容哈希）、`spans`、`model_prices`、`settings`。统计都是在 `traces` / `spans` 上实时聚合，没有预聚合表。
+Trigger a read-only sync from a local `elpis-rag/data` directory:
 
-## 目前没有的
+```bash
+curl -sS -X POST http://127.0.0.1:8082/api/sync \
+  -H 'Content-Type: application/json' \
+  -d '{"dataDir":"/path/to/elpis-rag/data"}'
+```
 
-- **登录与权限**：没有用户、没有 API Key。见上面关于监听地址的说明。
-- **实时接入**：只能上传文件，不接收 SDK 推送。
-- **自动过期**：不会自动删除旧数据，需要在 Settings 里手动清理。
-- **zip 上传**。
-- **Rerank 前后对比**：界面和解析已实现并有单元测试，但 Elpis 目前的采集数据里没有 rerank 步骤，没有用真实数据验证过。
-- **多实例部署**：SQLite 单文件 + 进程内限流，只适合单实例。
+## Data Semantics
+
+All metrics are derived directly from the collected data and labeled clearly in the UI.
+
+### Status
+
+| Status | Meaning |
+| --- | --- |
+| `success` | **Agent:** produced a final `output`. **RAG:** all steps completed with `ok`. |
+| `error` | **RAG:** at least one step has `status = error`. |
+| `incomplete` | **Agent:** no `output` (either aborted on error or exported while still running; indistinguishable in source data). |
+| `blocked` | **Agent:** intercepted by a guardrail. |
+
+If an Agent run encounters a failed tool call but still produces a final answer, its status is `success` with the failed step count flagged alongside it.
+
+### Latency
+
+- **RAG steps** record accurate `startTime` and `endTime`.
+- **Agent steps** are stamped on completion (`startedAt === endedAt`, recorded duration `0 ms`). The UI approximates elapsed time as the interval since the previous step ended, prefixed with `~` and marked as inferred. `delegation` steps carry real start/end timestamps.
+- **Trace total duration** = last step end time − start time.
+- **Percentiles** (`P50` / `P95` / `P99`) use the nearest-rank method across all root traces in the selected time range.
+
+### Tokens & Cost
+
+- Tokens are read from Agent `plan` step `usage` and RAG `LLM Generation` step `output.usage`. Missing values display as **Not recorded**, never `0`.
+- **No prices are built in.** Configure input/output rates per 1M tokens in **Settings** to calculate cost.
+- Unpriced usage displays as **Unknown** (never `0`). Partially priced usage displays as `≥ amount`.
+- Agent traces do not include a model name. You may assign a **default model** per project; those tokens are priced using that model and labeled `est.`.
+
+### Sensitive Data
+
+Redaction happens on the collector side. For example, `elpis-rag` stores redacted prompts as `{ "redacted": true }`, which the UI renders as **Redacted** without attempting recovery. Access logs never record request bodies.
+
+## Configuration
+
+All environment variables are optional (see [`.env.example`](./.env.example)).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `PORT` | `8082` | HTTP listening port (note: `.env.example` shows `8787` as an example) |
+| `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` inside the Docker image) |
+| `DATABASE_PATH` | `./data/observe.db` | SQLite database file path (`/data/observe.db` in Docker) |
+| `DASHBOARD_DIR` | `dashboard/dist` | Built dashboard directory; API-only mode if absent |
+| `OBSERVE_ALLOWED_LOCAL_ROOTS` | `..` (when local) | Path-delimiter-separated roots allowed for read-only local sync. Defaults to the parent directory of `cwd` when `HOST` is `127.0.0.1` / `localhost`; empty (disabled) otherwise |
+| `ELPIS_RAG_DATA_DIR` | *(auto-detected)* | Suggested `elpis-rag/data` path for UI quick-fill (never auto-read). Auto-detects `../elpis-rag/data` if within allowed roots |
+| `MAX_FILE_MB` | `32` | Maximum size per uploaded file (MB) |
+| `MAX_FILES_PER_UPLOAD` | `500` (`200` in Compose) | Maximum files per upload request (the UI batches automatically) |
+| `RATE_LIMIT_PER_MINUTE` | `600` | API requests per IP per minute |
+| `UPLOAD_RATE_LIMIT_PER_MINUTE` | `120` | Upload requests per IP per minute |
+| `CORS_ORIGIN` | *(empty)* | Allowed CORS origin (usually unneeded since Dashboard and API are same-origin) |
+| `BIND_HOST` | `127.0.0.1` | Docker Compose only: host address for port binding |
+
+## API Reference
+
+All endpoints return a standard envelope: `{ "success": true, "data": ... }` or `{ "success": false, "code": ..., "message": ... }`.
+
+| Method & Path | Description |
+| --- | --- |
+| `GET /api/health` | Health check (executes a live SQLite query) |
+| `GET` `POST /api/projects` | List projects / knowledge bases (with stats) · Create |
+| `GET` `PATCH` `DELETE /api/projects/:id` | Get · Update (`name`, `kbId`, `description`, `defaultModel`) · Delete project and all its data |
+| `POST /api/projects/:id/uploads` | Upload files (`multipart/form-data`, field `files`) |
+| `GET /api/projects/:id/uploads` | List upload history |
+| `GET /api/projects/:id/uploads/:uploadId` | Get detailed per-file upload report |
+| `POST /api/uploads/auto` | Upload files and auto-route by `knowledgeBaseId` |
+| `GET /api/projects/:id/traces` | List traces (`q`, `status`, `source`, `name`, `model`, `hasError`, `includeChildren`, `from`, `to`, `sort`, `order`, `page`, `pageSize`) |
+| `GET /api/projects/:id/filters` | Available filter options (names, sources, models) |
+| `GET` `DELETE /api/projects/:id/traces/:traceId` | Get trace detail (with all spans) · Delete |
+| `GET /api/projects/:id/traces/:traceId/raw` | Download the verbatim uploaded JSON record |
+| `POST /api/projects/:id/purge` | Purge traces: `{ "before": <epochMs> }` or `{ "all": true }` |
+| `GET /api/projects/:id/analytics` | Overview & analytics (`from`, `to`, `tzOffsetMinutes`) |
+| `GET /api/projects/:id/documents` | Document & chunk quality analysis |
+| `GET /api/compare` | Compare knowledge bases (`ids`, `from`, `to`, `tzOffsetMinutes`; defaults to first 6) |
+| `GET /api/sync/status` | Local sync status, allowed roots, and last report |
+| `POST /api/sync` | Run read-only local sync (`{ "dataDir": "..." }`, optional if saved/suggested) |
+| `GET /api/settings/pricing` | Get active currency and model unit prices |
+| `PUT /api/settings/pricing/currency` | Set currency (`USD` / `CNY`) |
+| `PUT` `DELETE /api/settings/pricing/models/:model` | Upsert · Delete per-1M token price for a model |
+
+## Project Structure
+
+```text
+elpis-observe/
+├── server/                        # NestJS 12 + better-sqlite3 + Zod
+│   ├── src/
+│   │   ├── ingest/normalize.ts    # Agent / RAG formats → unified Trace & Span model
+│   │   ├── ingest/                # Parsing, SHA-256 idempotent import, auto-routing
+│   │   ├── sync/                  # Read-only elpis-rag/data directory sync
+│   │   ├── projects/              # Projects & knowledge base metadata
+│   │   ├── traces/                # Listing, filtering, detail, raw export, purge
+│   │   ├── documents/             # Document & chunk coverage / dirty-chunk analysis
+│   │   ├── analytics/             # Live aggregation & multi-KB comparison
+│   │   ├── rag/                   # Retrieval hit extraction & control-char checks
+│   │   ├── settings/              # Currency, model pricing & cost calculation
+│   │   └── db/                    # SQLite connection (WAL) & versioned migrations
+│   └── test/                      # Normalization & API tests against real SQLite
+├── dashboard/                     # Vue 3 + Vue Router + ECharts (Vite)
+│   ├── src/
+│   │   ├── pages/                 # Projects, Overview, Documents, Traces, TraceDetail,
+│   │   │                          # Analytics, Compare, Upload, Settings
+│   │   ├── components/            # SpanTree, SpanDetail, HitsTable, JsonNode, EChart …
+│   │   ├── mock/                  # Client-side mock API & sample data for demo build
+│   │   └── lib/                   # i18n (en/zh), charts, formatting, theme, upload
+│   └── test/                      # Component, page, helper & demo API tests
+├── docs/                          # Static landing page (GitHub Pages)
+├── Dockerfile                     # Multi-stage Node 22 slim image
+└── docker-compose.yml             # Single-container local deployment
+```
+
+**SQLite tables:** `projects`, `uploads`, `traces` (with raw payload and content hash), `spans`, `documents`, `chunks`, `model_prices`, `settings`, `schema_migrations`. Analytics are aggregated live over `traces` and `spans` with no pre-aggregation tables.
+
+## Current Limitations
+
+- **No auth or RBAC:** No user accounts or API keys (see the security note above).
+- **No real-time SDK push:** Data enters via file upload or local directory sync only.
+- **No automatic retention:** Old traces are not expired automatically; purge them manually in Settings or via `POST /api/projects/:id/purge`.
+- **No `.zip` upload:** Extract archives before uploading.
+- **Rerank before/after view:** Parsing and UI are implemented and unit-tested, but not yet verified against live Elpis output (no rerank step is emitted yet).
+- **Single-instance only:** Single-file SQLite + in-process rate limiting.
+
+## Ecosystem
+
+- [`elpis`](https://github.com/fsiaonma/elpis) — Full-stack application & AI framework ([docs](https://fsiaonma.github.io/elpis/)).
+- [`elpis-repomap`](https://fsiaonma.github.io/elpis-repomap/) — Verifiable codebase onboarding report generator.
