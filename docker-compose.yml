@@ -1,0 +1,22 @@
+services:
+  observe:
+    build: .
+    image: elpis-observe:local
+    restart: unless-stopped
+    ports:
+      # 平台没有登录功能，默认只监听本机。要让局域网访问，把 BIND_HOST 设为 0.0.0.0，
+      # 并确保网络本身是可信的（或在前面加一层带认证的反向代理）。
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8082}:8082"
+    environment:
+      PORT: 8082
+      DATABASE_PATH: /data/observe.db
+      MAX_FILE_MB: ${MAX_FILE_MB:-32}
+      MAX_FILES_PER_UPLOAD: ${MAX_FILES_PER_UPLOAD:-200}
+      RATE_LIMIT_PER_MINUTE: ${RATE_LIMIT_PER_MINUTE:-600}
+      UPLOAD_RATE_LIMIT_PER_MINUTE: ${UPLOAD_RATE_LIMIT_PER_MINUTE:-120}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+    volumes:
+      - observe-data:/data
+
+volumes:
+  observe-data:

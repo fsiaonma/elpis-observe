@@ -1,0 +1,23 @@
+{
+  "name": "elpis-observe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Elpis 采集数据（Agent Trace / RAG Trace）的上传、存储与可视化平台",
+  "workspaces": [
+    "server",
+    "dashboard"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c blue,green \"npm run dev -w server\" \"npm run dev -w dashboard\"",
+    "build": "npm run build -w server && npm run build -w dashboard",
+    "build:demo": "npm run build:demo -w dashboard",
+    "start": "node server/dist/src/main.js",
+    "test": "npm test -w server && npm test -w dashboard"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
