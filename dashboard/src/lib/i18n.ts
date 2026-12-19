@@ -52,6 +52,7 @@ const plural = (count: string | number | undefined, one: string, many: string) =
 
 const en = {
   // Navigation & layout
+  'brand.home': 'Back to homepage',
   'nav.project': 'Project',
   'nav.kb': 'Knowledge Base',
   'nav.overview': 'Overview',
@@ -88,10 +89,6 @@ const en = {
   // API errors
   'api.networkError': 'Unable to connect to the server. Make sure it is running.',
   'api.requestFailed': 'Request failed (HTTP {status})',
-  'demo.home': '← Home',
-  'demo.badge': 'Demo',
-  'demo.banner': 'Static preview with built-in mock data. Edits live in memory only and reset on refresh.',
-  'demo.reset': 'Reset data',
   'demo.syncUnavailable': 'Local directory sync requires running the local server and is disabled in static demo mode.',
   'demo.uploadUnavailable': 'File upload requires the local server backend and is disabled in static demo mode.',
 
@@ -650,6 +647,7 @@ export type MessageKey = keyof typeof en;
 
 const zh: Record<MessageKey, MessageEntry> = {
   // Navigation & layout
+  'brand.home': '返回官网首页',
   'nav.project': '项目',
   'nav.kb': '知识库',
   'nav.overview': '总览',
@@ -686,10 +684,6 @@ const zh: Record<MessageKey, MessageEntry> = {
   // API errors
   'api.networkError': '无法连接到 Server，请确认服务已启动',
   'api.requestFailed': '请求失败（HTTP {status}）',
-  'demo.home': '← 返回官网',
-  'demo.badge': '演示模式',
-  'demo.banner': '当前为静态体验版，使用内置示例数据；所有修改仅保存在当前会话，刷新页面后恢复。',
-  'demo.reset': '重置数据',
   'demo.syncUnavailable': '静态演示模式无法读取本地磁盘，本地目录同步仅在本地部署的 Server 中可用。',
   'demo.uploadUnavailable': '静态演示模式无后端服务，文件上传仅在本地部署的 Server 中可用。',
 

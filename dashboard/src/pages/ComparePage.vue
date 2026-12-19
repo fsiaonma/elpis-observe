@@ -106,7 +106,7 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
     <header class="topbar">
       <div class="topbar-inner">
         <div class="row" style="gap: 14px">
-          <RouterLink to="/kbs" class="brand-link"><BrandMark class="brand-glow" /></RouterLink>
+          <BrandMark class="brand-glow" />
           <span class="sep" aria-hidden="true" />
           <nav class="crumbs" aria-label="Breadcrumb">
             <RouterLink to="/kbs" class="crumb-link">{{ t('nav.allKbs') }}</RouterLink>
@@ -280,7 +280,6 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
   margin: 0 auto;
   padding: 0 28px;
 }
-.brand-link:hover { text-decoration: none; }
 .brand-glow :deep(svg) { filter: drop-shadow(0 0 8px rgba(45, 212, 191, 0.35)); }
 .sep { width: 1px; height: 18px; background: rgba(255, 255, 255, 0.12); }
 .crumbs { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12.5px; }

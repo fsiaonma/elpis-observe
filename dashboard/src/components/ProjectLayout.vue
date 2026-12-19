@@ -72,7 +72,7 @@ const NAV: { to: string; labelKey: MessageKey; icon: string }[] = [
     </div>
 
     <aside class="sidebar">
-      <RouterLink to="/kbs" class="brand-link"><BrandMark class="brand-glow" /></RouterLink>
+      <BrandMark class="brand-glow" />
 
       <div class="switcher">
         <label for="project-switcher">{{ t('nav.kb') }}</label>
@@ -192,11 +192,8 @@ const NAV: { to: string; labelKey: MessageKey; icon: string }[] = [
   backdrop-filter: blur(14px);
 }
 
-.brand-link {
+.brand-glow {
   padding: 2px 6px;
-}
-.brand-link:hover {
-  text-decoration: none;
 }
 .brand-glow :deep(svg) {
   filter: drop-shadow(0 0 8px rgba(45, 212, 191, 0.35));
