@@ -165,6 +165,17 @@ export const compareQualityChart = (items: CompareItem[]): Option => (c) => ({
   ],
 });
 
+/**
+ * 采集数据里有没有记录 Token 用量。记录了 0 也算有：
+ * 完整记录的 0+0 要正常画出零值，不能和「没有记录用量」混为一谈。
+ */
+export const hasUsage = (a: Analytics | null | undefined): boolean =>
+  !!a && (a.summary.totalTokens !== null || a.series.some((p) => p.totalTokens !== null && p.totalTokens > 0));
+
+/** 成本同理：算出来的 0（完整记录的零用量）照常画；只有算不出来才是空态。 */
+export const hasCost = (a: Analytics | null | undefined): boolean =>
+  !!a && (a.summary.cost.amount !== null || a.series.some((p) => p.cost !== null && p.cost > 0));
+
 export const hasSeries = (a: Analytics | null, pick: (p: Analytics['series'][number]) => number | null): boolean =>
   !!a && a.series.some((p) => {
     const v = pick(p);

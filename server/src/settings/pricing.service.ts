@@ -12,8 +12,8 @@ export interface ModelPrice {
 
 export interface UsageRow {
   model: string | null;
-  inputTokens: number;
-  outputTokens: number;
+  inputTokens: number | null;
+  outputTokens: number | null;
   totalTokens: number;
 }
 
@@ -52,7 +52,10 @@ export class Pricer {
     if (!price) {
       return null;
     }
-    // 只有总量、没有输入/输出拆分时无法按单价计算。
+    // 缺拆分不按 0 免费；已记录的 0 仍可计价。
+    if (row.inputTokens === null || row.outputTokens === null) {
+      return row.totalTokens === 0 ? 0 : null;
+    }
     if (row.totalTokens > 0 && row.inputTokens + row.outputTokens === 0) {
       return null;
     }

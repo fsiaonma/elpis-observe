@@ -112,11 +112,30 @@ function percentile(sorted: number[], p: number): number | null {
 export class ProjectsService {
   constructor(private readonly database: DatabaseService) {}
 
-  list(): (Project & { stats: ProjectStats })[] {
+  capabilities(id: string, project?: Project): { hasAgent: boolean; hasRag: boolean } {
+    const p = project ?? this.require(id);
+    const db = this.database.db;
+    const sources = db
+      .prepare('SELECT DISTINCT source FROM traces WHERE project_id = ?')
+      .all(id) as { source: string }[];
+    const hasAgent = sources.some((s) => s.source === 'elpis-agent');
+    const docs = (db.prepare('SELECT COUNT(*) AS n FROM documents WHERE project_id = ?').get(id) as { n: number }).n;
+    const hasRag =
+      !!p.kbId ||
+      !!p.lastSyncedAt ||
+      docs > 0 ||
+      sources.some((s) => s.source === 'elpis-rag');
+    return { hasAgent, hasRag };
+  }
+
+  list(): (Project & { stats: ProjectStats; hasAgent: boolean; hasRag: boolean })[] {
     const rows = this.database.db
       .prepare('SELECT * FROM projects ORDER BY created_at DESC')
       .all() as ProjectRow[];
-    return rows.map((r) => ({ ...toProject(r), stats: this.stats(r.id) }));
+    return rows.map((r) => {
+      const project = toProject(r);
+      return { ...project, stats: this.stats(r.id), ...this.capabilities(r.id, project) };
+    });
   }
 
   /** 知识库不存在时抛 404；所有按知识库读取数据的入口都先经过这里。 */
@@ -282,8 +301,8 @@ export class ProjectsService {
                 SUM(parent_trace_id IS NULL) AS root_count,
                 SUM(kind = 'chat') AS chat_count,
                 SUM(kind = 'retrieval') AS retrieval_count,
-                SUM(status = 'error') AS error_count,
-                SUM(status = 'incomplete') AS incomplete_count,
+                SUM(parent_trace_id IS NULL AND error_count > 0) AS error_count,
+                SUM(parent_trace_id IS NULL AND status = 'incomplete') AS incomplete_count,
                 SUM(CASE WHEN parent_trace_id IS NULL THEN total_tokens END) AS total_tokens,
                 AVG(CASE WHEN parent_trace_id IS NULL THEN duration_ms END) AS avg_latency_ms,
                 MIN(started_at) AS first_at,

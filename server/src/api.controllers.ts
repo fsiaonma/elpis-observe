@@ -10,12 +10,13 @@ import {
   Post,
   Put,
   Query,
+  Req,
   Res,
   UploadedFiles,
   UseInterceptors,
 } from '@nestjs/common';
 import { FilesInterceptor } from '@nestjs/platform-express';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { AnalyticsService } from './analytics/analytics.service.js';
 import { ApiError, ok, parse } from './common/errors.js';
@@ -23,9 +24,11 @@ import { loadConfig } from './config.js';
 import { DatabaseService } from './db/database.service.js';
 import { DocumentsService } from './documents/documents.service.js';
 import { IngestService } from './ingest/ingest.service.js';
+import { isTimingMode } from './ingest/limits.js';
 import { ProjectsService } from './projects/projects.service.js';
 import { PricingService } from './settings/pricing.service.js';
 import { SyncService } from './sync/sync.service.js';
+import { EvalService } from './traces/eval.service.js';
 import { TracesService } from './traces/traces.service.js';
 
 const config = loadConfig();
@@ -59,6 +62,8 @@ const traceListQuery = z.object({
   from: timestamp.optional(),
   to: timestamp.optional(),
   hasError: flag.optional(),
+  hasExecutionError: flag.optional(),
+  hasOutput: flag.optional(),
   includeChildren: flag.optional(),
   sort: z.enum(['startedAt', 'durationMs', 'totalTokens']).default('startedAt'),
   order: z.enum(['asc', 'desc']).default('desc'),
@@ -70,6 +75,8 @@ const analyticsQuery = z.object({
   from: timestamp.optional(),
   to: timestamp.optional(),
   tzOffsetMinutes: z.coerce.number().int().min(-840).max(840).default(0),
+  source: z.enum(['elpis-agent', 'elpis-rag']).optional(),
+  name: z.string().max(200).optional(),
 });
 
 const priceBody = z.object({
@@ -97,6 +104,7 @@ export class ProjectsController {
     private readonly traces: TracesService,
     private readonly analytics: AnalyticsService,
     private readonly documents: DocumentsService,
+    private readonly evalPreview: EvalService,
   ) {}
 
   @Get()
@@ -106,13 +114,14 @@ export class ProjectsController {
 
   @Post()
   create(@Body() body: unknown) {
-    return ok(this.projects.create(parse(projectCreate, body)));
+    const project = this.projects.create(parse(projectCreate, body));
+    return ok({ ...project, ...this.projects.capabilities(project.id, project) });
   }
 
   @Get(':projectId')
   get(@Param('projectId') projectId: string) {
     const project = this.projects.require(projectId);
-    return ok({ ...project, stats: this.projects.stats(projectId) });
+    return ok({ ...project, stats: this.projects.stats(projectId), ...this.projects.capabilities(projectId, project) });
   }
 
   @Patch(':projectId')
@@ -138,11 +147,17 @@ export class ProjectsController {
   upload(
     @Param('projectId') projectId: string,
     @UploadedFiles() files: { originalname: string; buffer: Buffer }[] | undefined,
+    @Req() req: Request,
   ) {
     this.projects.require(projectId);
     if (!files?.length) {
       throw ApiError.badRequest('没有收到文件：请用 multipart/form-data 的 files 字段上传');
     }
+    const rawMode = (req.body as { timingMode?: unknown } | undefined)?.timingMode;
+    if (rawMode !== undefined && rawMode !== '' && !isTimingMode(rawMode)) {
+      throw ApiError.badRequest('Invalid timingMode');
+    }
+    const timingMode = isTimingMode(rawMode) ? rawMode : 'auto';
     return ok(
       this.ingest.importFiles(
         projectId,
@@ -151,6 +166,7 @@ export class ProjectsController {
           name: Buffer.from(f.originalname, 'latin1').toString('utf-8'),
           content: f.buffer,
         })),
+        { timingMode },
       ),
     );
   }
@@ -189,6 +205,17 @@ export class ProjectsController {
   trace(@Param('projectId') projectId: string, @Param('traceId') traceId: string) {
     const project = this.projects.require(projectId);
     return ok(this.traces.detail(project, traceId));
+  }
+
+  @Post(':projectId/traces/:traceId/eval-preview')
+  @HttpCode(200)
+  evalPreviewTrace(
+    @Param('projectId') projectId: string,
+    @Param('traceId') traceId: string,
+    @Body() body: unknown,
+  ) {
+    const project = this.projects.require(projectId);
+    return ok(this.evalPreview.preview(project, traceId, (body ?? {}) as Record<string, unknown>));
   }
 
   @Get(':projectId/traces/:traceId/raw')

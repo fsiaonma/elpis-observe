@@ -4,23 +4,17 @@ import { after, before, describe, it } from 'node:test';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import request from 'supertest';
 import { createApp } from '../src/bootstrap.js';
-import { loadConfig } from '../src/config.js';
 import {
   T0, abortedRun, childRun, file, guardrailRun, ragChat, ragFailed, ragRetrieval, supervisorRun,
 } from './fixtures.js';
+import { isolatedConfig } from './qa-config.js';
 
 let app: NestExpressApplication;
 let http: ReturnType<typeof request>;
 
 before(async () => {
   app = await createApp(
-    {
-      ...loadConfig({}),
-      databasePath: ':memory:',
-      dashboardDir: '/nonexistent',
-      rateLimitPerMinute: 100_000,
-      uploadRateLimitPerMinute: 100_000,
-    },
+    isolatedConfig(),
     { logger: false },
   );
   await app.init();
@@ -596,7 +590,7 @@ describe('upload limits', () => {
 
   it('rate limits per client', async () => {
     const limited = await createApp(
-      { ...loadConfig({}), databasePath: ':memory:', dashboardDir: '/nonexistent', rateLimitPerMinute: 3 },
+      isolatedConfig({ rateLimitPerMinute: 3 }),
       { logger: false },
     );
     await limited.init();

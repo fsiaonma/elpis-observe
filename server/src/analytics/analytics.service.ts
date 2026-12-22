@@ -1,14 +1,18 @@
 import { Injectable } from '@nestjs/common';
 import { DatabaseService } from '../db/database.service.js';
+import { classifyExecution, countEvidence, markRetries, usageStatusOf } from '../ingest/evidence.js';
 import { Project } from '../projects/projects.service.js';
 import { extractSpanHits, hasControlChars } from '../rag/hits.js';
 import { CostResult, Pricer, PricingService, UsageRow } from '../settings/pricing.service.js';
+import { ProjectIndex, type StoredSpan } from '../traces/tree.js';
 
 export interface AnalyticsQuery {
   from?: number;
   to?: number;
   /** 客户端时区相对 UTC 的偏移（分钟，东区为正），用于按本地日/小时对齐分桶。 */
   tzOffsetMinutes: number;
+  source?: string;
+  name?: string;
 }
 
 const MINUTE = 60_000;
@@ -48,14 +52,15 @@ interface TraceRow {
   output_tokens: number | null;
   total_tokens: number | null;
   error_count: number;
+  output: string | null;
 }
 
 interface UsageAgg {
   trace_pk: number;
   model: string | null;
   calls: number;
-  i: number;
-  o: number;
+  i: number | null;
+  o: number | null;
   t: number;
 }
 
@@ -78,6 +83,14 @@ export class AnalyticsService {
 
     const where = ['t.project_id = ?', 't.parent_trace_id IS NULL'];
     const params: (string | number)[] = [project.id];
+    if (query.source) {
+      where.push('t.source = ?');
+      params.push(query.source);
+    }
+    if (query.name) {
+      where.push('t.name = ?');
+      params.push(query.name);
+    }
     if (query.from !== undefined) {
       where.push('t.started_at >= ?');
       params.push(query.from);
@@ -91,26 +104,49 @@ export class AnalyticsService {
     const traces = db
       .prepare(
         `SELECT id, trace_id, name, kind, source, status, input_preview, started_at, duration_ms,
-                input_tokens, output_tokens, total_tokens, error_count
+                input_tokens, output_tokens, total_tokens, error_count, output
            FROM traces t WHERE ${clause}`,
       )
       .all(...params) as TraceRow[];
 
-    const usage = db
-      .prepare(
-        `SELECT s.trace_pk, s.model, COUNT(*) AS calls,
-                COALESCE(SUM(s.input_tokens), 0) AS i, COALESCE(SUM(s.output_tokens), 0) AS o,
-                COALESCE(SUM(s.total_tokens), 0) AS t
-           FROM spans s JOIN traces t ON t.id = s.trace_pk
-          WHERE ${clause} AND s.total_tokens IS NOT NULL
-          GROUP BY s.trace_pk, s.model`,
-      )
-      .all(...params) as UsageAgg[];
+    const index = new ProjectIndex(db, project.id, {
+      roots: traces.filter((t) => t.source === 'elpis-agent').map((t) => t.trace_id),
+    });
+    const rootSpans = new Map<number, StoredSpan[]>();
+    const usage: UsageAgg[] = [];
     const usageByTrace = new Map<number, UsageRow[]>();
-    for (const u of usage) {
-      const list = usageByTrace.get(u.trace_pk) ?? [];
-      list.push({ model: u.model, inputTokens: u.i, outputTokens: u.o, totalTokens: u.t });
-      usageByTrace.set(u.trace_pk, list);
+    for (const t of traces) {
+      const spans = this.rootSpans(index, t);
+      rootSpans.set(t.id, spans);
+      if (t.source === 'elpis-agent') {
+        const roll = index.rollup(t.trace_id);
+        t.input_tokens = roll.inputTokens;
+        t.output_tokens = roll.outputTokens;
+        t.total_tokens = roll.totalTokens;
+        t.error_count = roll.errorCount;
+      }
+      const rows =
+        t.source === 'elpis-agent'
+          ? index.rollup(t.trace_id).usage
+          : spans
+              .filter((s) => s.type !== 'delegation' && s.total_tokens !== null)
+              .map((s) => ({
+                model: s.model,
+                inputTokens: s.input_tokens,
+                outputTokens: s.output_tokens,
+                totalTokens: s.total_tokens!,
+              }));
+      for (const r of rows) {
+        usage.push({
+          trace_pk: t.id,
+          model: r.model,
+          calls: 1,
+          i: r.inputTokens,
+          o: r.outputTokens,
+          t: r.totalTokens,
+        });
+      }
+      if (rows.length) usageByTrace.set(t.id, rows);
     }
 
     // ---- 汇总 -------------------------------------------------------------
@@ -124,9 +160,13 @@ export class AnalyticsService {
       .map((t) => t.duration_ms)
       .filter((d): d is number => d !== null)
       .sort((a, b) => a - b);
-    const tracesWithUsage = traces.filter((t) => t.total_tokens !== null);
-    const sumTokens = (pick: (t: TraceRow) => number | null) =>
-      tracesWithUsage.length ? tracesWithUsage.reduce((n, t) => n + (pick(t) ?? 0), 0) : null;
+    const tracesWithUsage = traces.filter((t) => usageByTrace.has(t.id));
+    const sumTokens = (pick: (u: UsageRow) => number | null) => {
+      if (!tracesWithUsage.length) return null;
+      const rows = tracesWithUsage.flatMap((t) => usageByTrace.get(t.id) ?? []);
+      if (rows.some((u) => pick(u) === null)) return null;
+      return rows.reduce((n, u) => n + pick(u)!, 0);
+    };
     const allUsage: UsageRow[] = usage.map((u) => ({
       model: u.model,
       inputTokens: u.i,
@@ -139,6 +179,7 @@ export class AnalyticsService {
     const summary = {
       totalRequests: total,
       successCount: success,
+      outputCount: traces.filter((t) => t.source === 'elpis-agent' && t.output !== null).length,
       errorCount: error,
       incompleteCount: incomplete,
       blockedCount: blocked,
@@ -150,14 +191,16 @@ export class AnalyticsService {
       p95LatencyMs: percentile(durations, 95),
       p99LatencyMs: percentile(durations, 99),
       maxLatencyMs: durations.length ? durations[durations.length - 1]! : null,
-      inputTokens: sumTokens((t) => t.input_tokens),
-      outputTokens: sumTokens((t) => t.output_tokens),
-      totalTokens: sumTokens((t) => t.total_tokens),
+      inputTokens: sumTokens((u) => u.inputTokens),
+      outputTokens: sumTokens((u) => u.outputTokens),
+      totalTokens: sumTokens((u) => u.totalTokens),
       tracesWithUsage: tracesWithUsage.length,
       cost,
       avgCostPerRequest: this.avgCost(traces, usageByTrace, pricer),
       tracesWithStepErrors: traces.filter((t) => t.error_count > 0).length,
       stepErrorCount: traces.reduce((n, t) => n + t.error_count, 0),
+      latencySamples: durations.length,
+      ...this.executionSummary(traces, index, rootSpans),
     };
 
     return {
@@ -167,7 +210,7 @@ export class AnalyticsService {
       summary,
       series: this.series(traces, usageByTrace, pricer, query),
       models: this.models(usage, pricer),
-      spanCategories: this.spanCategories(clause, params),
+      spanCategories: this.spanCategories(traces, rootSpans),
       slowest: [...traces]
         .filter((t) => t.duration_ms !== null)
         .sort((a, b) => b.duration_ms! - a.duration_ms!)
@@ -181,7 +224,7 @@ export class AnalyticsService {
           durationMs: t.duration_ms,
           totalTokens: t.total_tokens,
         })),
-      errors: this.errors(clause, params),
+      errors: this.errors(traces, rootSpans),
       names: this.names(traces),
       rag: this.rag(project, traces, clause, params),
     };
@@ -430,6 +473,83 @@ export class AnalyticsService {
     };
   }
 
+  private rootSpans(index: ProjectIndex, t: TraceRow): StoredSpan[] {
+    if (t.source === 'elpis-agent') return index.expand(t.trace_id).spans;
+    return this.database.db
+      .prepare('SELECT * FROM spans WHERE trace_pk = ? ORDER BY seq')
+      .all(t.id) as StoredSpan[];
+  }
+
+  private executionSummary(
+    traces: TraceRow[],
+    index: ProjectIndex,
+    rootSpans: Map<number, StoredSpan[]>,
+  ) {
+    return this.unifiedExecution(traces, index, rootSpans);
+  }
+
+  private unifiedExecution(
+    traces: TraceRow[],
+    _index: ProjectIndex,
+    rootSpans: Map<number, StoredSpan[]>,
+  ) {
+    if (!traces.length) {
+      return {
+        executionErrorRequests: 0,
+        executionErrors: 0,
+        blockedSteps: 0,
+        retries: 0,
+        executionErrorRate: null as number | null,
+        usageStatus: 'unknown' as const,
+      };
+    }
+    let executionErrors = 0;
+    let blockedSteps = 0;
+    let retries = 0;
+    const failedRoots = new Set<number>();
+    const statuses: Array<'complete' | 'partial' | 'unknown'> = [];
+    for (const t of traces) {
+      const spans = rootSpans.get(t.id) ?? [];
+      const marked = spans.map((s) => ({
+        spanId: s.span_id,
+        parentSpanId: s.parent_span_id,
+        type: s.type,
+        name: s.name,
+        linkedTraceId: s.linked_trace_id,
+        execution: classifyExecution(s.type, s.error_code, s.error_message),
+      }));
+      markRetries(marked, t.trace_id);
+      const counted = countEvidence(marked);
+      executionErrors += counted.executionErrors;
+      blockedSteps += counted.blockedSteps;
+      retries += counted.retries;
+      if (counted.executionErrors) failedRoots.add(t.id);
+      statuses.push(
+        usageStatusOf(
+          spans.map((s) => ({
+            type: s.type,
+            totalTokens: s.total_tokens,
+            inputTokens: s.input_tokens,
+            outputTokens: s.output_tokens,
+          })),
+        ),
+      );
+    }
+    const usageStatus = statuses.every((s) => s === 'unknown')
+      ? 'unknown'
+      : statuses.every((s) => s === 'complete')
+        ? 'complete'
+        : 'partial';
+    return {
+      executionErrorRequests: failedRoots.size,
+      executionErrors,
+      blockedSteps,
+      retries,
+      executionErrorRate: traces.length ? failedRoots.size / traces.length : null,
+      usageStatus,
+    };
+  }
+
   private avgCost(
     traces: TraceRow[],
     usageByTrace: Map<number, UsageRow[]>,
@@ -500,9 +620,13 @@ export class AnalyticsService {
           .map((t) => t.duration_ms)
           .filter((d): d is number => d !== null)
           .sort((a, b) => a - b);
-        const withUsage = list.filter((t) => t.total_tokens !== null);
-        const tokens = (pick: (t: TraceRow) => number | null) =>
-          withUsage.length ? withUsage.reduce((n, t) => n + (pick(t) ?? 0), 0) : null;
+        const withUsage = list.filter((t) => usageByTrace.has(t.id));
+        const tokens = (pick: (u: UsageRow) => number | null) => {
+          if (!withUsage.length) return null;
+          const rows = withUsage.flatMap((t) => usageByTrace.get(t.id) ?? []);
+          if (rows.some((u) => pick(u) === null)) return null;
+          return rows.reduce((n, u) => n + pick(u)!, 0);
+        };
         const cost: CostResult = pricer.cost(list.flatMap((t) => usageByTrace.get(t.id) ?? []));
         const errors = list.filter((t) => t.status === 'error').length;
         return {
@@ -514,9 +638,9 @@ export class AnalyticsService {
           errorRate: list.length ? errors / list.length : null,
           avgLatencyMs: avg(durations),
           p95LatencyMs: percentile(durations, 95),
-          inputTokens: tokens((t) => t.input_tokens),
-          outputTokens: tokens((t) => t.output_tokens),
-          totalTokens: tokens((t) => t.total_tokens),
+          inputTokens: tokens((u) => u.inputTokens),
+          outputTokens: tokens((u) => u.outputTokens),
+          totalTokens: tokens((u) => u.totalTokens),
           cost: cost.amount,
           costStatus: cost.status,
           stepErrors: list.reduce((n, t) => n + t.error_count, 0),
@@ -535,8 +659,8 @@ export class AnalyticsService {
       .map(([model, rows]) => {
         const row: UsageRow = {
           model,
-          inputTokens: rows.reduce((n, r) => n + r.i, 0),
-          outputTokens: rows.reduce((n, r) => n + r.o, 0),
+          inputTokens: rows.some((r) => r.i === null) ? null : rows.reduce((n, r) => n + r.i!, 0),
+          outputTokens: rows.some((r) => r.o === null) ? null : rows.reduce((n, r) => n + r.o!, 0),
           totalTokens: rows.reduce((n, r) => n + r.t, 0),
         };
         return {
@@ -551,55 +675,113 @@ export class AnalyticsService {
       .sort((a, b) => b.totalTokens - a.totalTokens);
   }
 
-  private spanCategories(clause: string, params: (string | number)[]) {
-    return this.database.db
-      .prepare(
-        `SELECT s.category AS category, COUNT(*) AS count,
-                SUM(s.status = 'error') AS errorCount,
-                SUM(s.timing = 'inferred') AS inferredCount,
-                COALESCE(SUM(s.elapsed_ms), 0) AS totalDurationMs,
-                AVG(s.elapsed_ms) AS avgDurationMs,
-                MAX(s.elapsed_ms) AS maxDurationMs
-           FROM spans s JOIN traces t ON t.id = s.trace_pk
-          WHERE ${clause} AND s.category != 'delegation'
-          GROUP BY s.category ORDER BY totalDurationMs DESC`,
-      )
-      .all(...params) as {
-      category: string;
-      count: number;
-      errorCount: number;
-      /** 耗时为推算值（而非采集记录值）的 Span 数量 */
-      inferredCount: number;
-      totalDurationMs: number;
-      avgDurationMs: number | null;
-      maxDurationMs: number | null;
-    }[];
+  private spanCategories(traces: TraceRow[], rootSpans: Map<number, StoredSpan[]>) {
+    const groups = new Map<
+      string,
+      { category: string; count: number; errorCount: number; inferredCount: number; totalDurationMs: number; samples: number[] }
+    >();
+    for (const t of traces) {
+      for (const s of rootSpans.get(t.id) ?? []) {
+        if (s.category === 'delegation') continue;
+        const g = groups.get(s.category) ?? {
+          category: s.category,
+          count: 0,
+          errorCount: 0,
+          inferredCount: 0,
+          totalDurationMs: 0,
+          samples: [],
+        };
+        g.count += 1;
+        if (s.status === 'error') g.errorCount += 1;
+        if (s.timing === 'inferred') g.inferredCount += 1;
+        if (s.elapsed_ms !== null) {
+          g.totalDurationMs += s.elapsed_ms;
+          g.samples.push(s.elapsed_ms);
+        }
+        groups.set(s.category, g);
+      }
+    }
+    return [...groups.values()]
+      .map((g) => ({
+        category: g.category,
+        count: g.count,
+        errorCount: g.errorCount,
+        inferredCount: g.inferredCount,
+        totalDurationMs: g.totalDurationMs,
+        avgDurationMs: g.samples.length ? g.samples.reduce((a, b) => a + b, 0) / g.samples.length : null,
+        maxDurationMs: g.samples.length ? Math.max(...g.samples) : null,
+      }))
+      .sort((a, b) => b.totalDurationMs - a.totalDurationMs);
   }
 
-  private errors(clause: string, params: (string | number)[]) {
-    const db = this.database.db;
-    const base = `FROM spans s JOIN traces t ON t.id = s.trace_pk WHERE ${clause} AND s.status = 'error'`;
-    const top = db
-      .prepare(
-        `SELECT s.name AS step, s.category AS category, s.error_code AS code, s.error_message AS message,
-                COUNT(*) AS count, COUNT(DISTINCT s.trace_pk) AS traceCount,
-                MAX(t.started_at) AS lastSeenAt,
-                MAX(t.trace_id) AS sampleTraceId
-           ${base}
-          GROUP BY s.name, s.category, s.error_code, s.error_message
-          ORDER BY count DESC, lastSeenAt DESC LIMIT 20`,
-      )
-      .all(...params);
-    const failedSteps = db
-      .prepare(
-        `SELECT s.name AS step, s.category AS category, COUNT(*) AS count,
-                COUNT(DISTINCT s.trace_pk) AS traceCount
-           ${base}
-          GROUP BY s.name, s.category ORDER BY count DESC LIMIT 20`,
-      )
-      .all(...params);
-    const total = (db.prepare(`SELECT COUNT(*) AS n ${base}`).get(...params) as { n: number }).n;
-    return { total, top, failedSteps };
+  private errors(traces: TraceRow[], rootSpans: Map<number, StoredSpan[]>) {
+    type Hit = {
+      step: string;
+      category: string;
+      code: string | null;
+      message: string | null;
+      traceId: string;
+      startedAt: number | null;
+    };
+    const hits: Hit[] = [];
+    for (const t of traces) {
+      for (const s of rootSpans.get(t.id) ?? []) {
+        if (s.status !== 'error') continue;
+        hits.push({
+          step: s.name,
+          category: s.category,
+          code: s.error_code,
+          message: s.error_message,
+          traceId: t.trace_id,
+          startedAt: t.started_at,
+        });
+      }
+    }
+    const topMap = new Map<string, { step: string; category: string; code: string | null; message: string | null; count: number; traces: Set<string>; lastSeenAt: number | null; sampleTraceId: string }>();
+    const stepMap = new Map<string, { step: string; category: string; count: number; traces: Set<string> }>();
+    for (const h of hits) {
+      const key = `${h.step}\0${h.category}\0${h.code ?? ''}\0${h.message ?? ''}`;
+      const cur = topMap.get(key) ?? {
+        step: h.step,
+        category: h.category,
+        code: h.code,
+        message: h.message,
+        count: 0,
+        traces: new Set<string>(),
+        lastSeenAt: null as number | null,
+        sampleTraceId: h.traceId,
+      };
+      cur.count += 1;
+      cur.traces.add(h.traceId);
+      if (h.startedAt !== null && (cur.lastSeenAt === null || h.startedAt >= cur.lastSeenAt)) {
+        cur.lastSeenAt = h.startedAt;
+        cur.sampleTraceId = h.traceId;
+      }
+      topMap.set(key, cur);
+      const sk = `${h.step}\0${h.category}`;
+      const st = stepMap.get(sk) ?? { step: h.step, category: h.category, count: 0, traces: new Set<string>() };
+      st.count += 1;
+      st.traces.add(h.traceId);
+      stepMap.set(sk, st);
+    }
+    const top = [...topMap.values()]
+      .sort((a, b) => b.count - a.count || (b.lastSeenAt ?? 0) - (a.lastSeenAt ?? 0))
+      .slice(0, 20)
+      .map((r) => ({
+        step: r.step,
+        category: r.category,
+        code: r.code,
+        message: r.message,
+        count: r.count,
+        traceCount: r.traces.size,
+        lastSeenAt: r.lastSeenAt,
+        sampleTraceId: r.sampleTraceId,
+      }));
+    const failedSteps = [...stepMap.values()]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 20)
+      .map((r) => ({ step: r.step, category: r.category, count: r.count, traceCount: r.traces.size }));
+    return { total: hits.length, top, failedSteps };
   }
 
   private names(traces: TraceRow[]) {

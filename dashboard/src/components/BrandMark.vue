@@ -15,7 +15,7 @@ const demoHomeHref = IS_MOCK ? siteHomeHref() : null;
 const linkProps = computed(() =>
   demoHomeHref
     ? { href: demoHomeHref, title: t('brand.home'), 'aria-label': t('brand.home') }
-    : { to: '/kbs' },
+    : { to: { name: 'projects' }, title: t('nav.allApps') },
 );
 </script>
 

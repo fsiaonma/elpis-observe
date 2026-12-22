@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, ref } from 'vue';
 import type { Span, TraceDetail } from '../api';
+import { timingPrefix, timingSource } from '../lib/evidence';
 import { CATEGORY_LABEL, formatDuration } from '../lib/format';
 import { t } from '../lib/i18n';
 import { buildSpanTree, flattenTree, timelineBar } from '../lib/trace';
@@ -10,12 +11,15 @@ import { buildSpanTree, flattenTree, timelineBar } from '../lib/trace';
  * 第一行是 Trace 本身；其余每行是一个 Span，按父子关系缩进，右侧是它在整条 Trace 时间轴上的位置。
  */
 const props = defineProps<{ trace: TraceDetail; selected: string | null }>();
-const emit = defineEmits<{ select: [spanId: string | null] }>();
+const emit = defineEmits<{ select: [spanId: string | null]; openChild: [traceId: string] }>();
 
 const collapsed = ref(new Set<string>());
+const rowsEl = ref<HTMLElement | null>(null);
 const tree = computed(() => buildSpanTree(props.trace.spans));
 const rows = computed(() => flattenTree(tree.value, collapsed.value));
 const hasInferred = computed(() => props.trace.spans.some((s) => s.timing === 'inferred'));
+const hasAmbiguous = computed(() => props.trace.spans.some((s) => s.timing === 'inferred' && s.ambiguousTiming));
+const hasUnavailable = computed(() => props.trace.spans.some((s) => s.timing === 'unavailable'));
 
 const ticks = computed(() => {
   const total = props.trace.durationMs ?? 0;
@@ -55,20 +59,59 @@ function planTarget(span: Span): string | null {
 
 function durationText(span: Span): string {
   if (span.elapsedMs === null) {
-    return span.status === 'running' ? t('status.span.running') : '—';
+    if (span.status === 'running') {
+      return t('status.span.running');
+    }
+    return span.timing === 'unavailable' ? t('evidence.timing.na') : '—';
   }
-  return `${span.timing === 'inferred' ? '~' : ''}${formatDuration(span.elapsedMs)}`;
+  return `${timingPrefix(timingSource(span))}${formatDuration(span.elapsedMs)}`;
 }
 
+/** 方向键上下移动选中行，左右折叠 / 展开子步骤，Home / End 跳到首尾，Enter 打开委派的子运行。 */
 function onKey(event: KeyboardEvent): void {
-  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') {
-    return;
-  }
-  event.preventDefault();
   const ids: (string | null)[] = [null, ...rows.value.map((r) => r.span.spanId)];
   const index = ids.indexOf(props.selected);
-  const next = ids[Math.min(ids.length - 1, Math.max(0, index + (event.key === 'ArrowDown' ? 1 : -1)))];
+  const current = rows.value.find((r) => r.span.spanId === props.selected);
+  let next: string | null | undefined;
+  switch (event.key) {
+    case 'ArrowDown':
+      next = ids[Math.min(ids.length - 1, index + 1)];
+      break;
+    case 'ArrowUp':
+      next = ids[Math.max(0, index - 1)];
+      break;
+    case 'Home':
+      next = ids[0];
+      break;
+    case 'End':
+      next = ids[ids.length - 1];
+      break;
+    case 'ArrowLeft':
+    case 'ArrowRight': {
+      if (!current?.hasChildren) {
+        return;
+      }
+      const isCollapsed = collapsed.value.has(current.span.spanId);
+      if ((event.key === 'ArrowLeft') !== isCollapsed) {
+        toggle(current.span.spanId);
+      }
+      event.preventDefault();
+      return;
+    }
+    case 'Enter':
+      if (current?.span.linkedTraceId && current.span.linkedTraceAvailable) {
+        event.preventDefault();
+        emit('openChild', current.span.linkedTraceId);
+      }
+      return;
+    default:
+      return;
+  }
+  event.preventDefault();
   emit('select', next ?? null);
+  void nextTick(() => {
+    rowsEl.value?.querySelector('.row.selected')?.scrollIntoView?.({ block: 'nearest' });
+  });
 }
 </script>
 
@@ -82,7 +125,7 @@ function onKey(event: KeyboardEvent): void {
       <div class="col-dur">{{ t('tree.duration') }}</div>
     </div>
 
-    <div class="rows">
+    <div ref="rowsEl" class="rows">
       <div
         class="row root"
         :class="{ selected: selected === null }"
@@ -133,9 +176,24 @@ function onKey(event: KeyboardEvent): void {
           <svg v-if="row.span.status === 'error'" class="flag err" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" :aria-label="t('status.span.error')"><circle cx="12" cy="12" r="9" /><path d="M12 8v5M12 16.5v.5" /></svg>
           <span v-else-if="row.span.status === 'running'" class="flag running" :title="t('status.span.running')" />
           <span v-else-if="row.span.status === 'blocked'" class="badge warn">{{ t('tree.blocked') }}</span>
+          <span v-if="row.span.retry" class="mark retry" :title="t('evidence.retryHint')">{{ t('evidence.retry') }}</span>
+          <span v-if="row.span.mcp" class="mark mcp" :title="t('evidence.mcpHint')">MCP</span>
+          <span v-if="row.span.sandbox" class="mark sandbox" :title="t('evidence.sandboxHint')">Sandbox</span>
+          <template v-if="row.span.linkedTraceId">
+            <button
+              v-if="row.span.linkedTraceAvailable"
+              type="button"
+              class="jump"
+              data-action="open-child"
+              :title="t('tree.openChild', { id: row.span.linkedTraceId })"
+              :aria-label="t('tree.openChild', { id: row.span.linkedTraceId })"
+              @click.stop="emit('openChild', row.span.linkedTraceId)"
+            >↗</button>
+            <span v-else class="mark missing" :title="t('span.childRunMissing')">{{ t('tree.childMissing') }}</span>
+          </template>
         </div>
         <div class="col-time">
-          <span v-if="barStyle(row.span)" class="bar" :class="{ inferred: row.span.timing === 'inferred' }" :style="barStyle(row.span)!" />
+          <span v-if="row.span.timing !== 'unavailable' && barStyle(row.span)" class="bar" :class="{ inferred: row.span.timing === 'inferred' }" :style="barStyle(row.span)!" />
         </div>
         <div class="col-dur num" :class="{ muted: row.span.elapsedMs === null }">{{ durationText(row.span) }}</div>
       </div>
@@ -143,8 +201,10 @@ function onKey(event: KeyboardEvent): void {
       <div v-if="!trace.spans.length" class="none muted">{{ t('tree.noSteps') }}</div>
     </div>
 
-    <div v-if="hasInferred" class="legend muted">
-      {{ t('tree.inferredLegend.before') }}<b>~</b>{{ t('tree.inferredLegend.after') }}
+    <div v-if="hasInferred || hasUnavailable" class="legend muted">
+      <template v-if="hasInferred">{{ t('tree.inferredLegend.before') }}<b>~</b>{{ t('tree.inferredLegend.after') }}</template>
+      <template v-if="hasAmbiguous"> <b>~?</b>{{ t('tree.ambiguousLegend') }}</template>
+      <template v-if="hasUnavailable"> {{ t('tree.unavailableLegend') }}</template>
     </div>
   </div>
 </template>
@@ -323,6 +383,68 @@ function onKey(event: KeyboardEvent): void {
   border-radius: 50%;
   background: var(--info);
   animation: pulse 1.2s ease-in-out infinite;
+}
+.mark {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+}
+.mark.retry {
+  border-color: color-mix(in srgb, var(--info) 45%, var(--border));
+  color: var(--info);
+}
+.mark.mcp {
+  border-color: color-mix(in srgb, var(--c-tool) 45%, var(--border));
+  color: var(--c-tool);
+}
+.mark.sandbox {
+  border-color: color-mix(in srgb, var(--c-context) 45%, var(--border));
+  color: var(--c-context);
+}
+.mark.missing {
+  border-style: dashed;
+  color: var(--warn);
+}
+.jump {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.jump:hover {
+  background: var(--accent-soft);
+}
+.jump:focus-visible,
+.chev:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.tree:focus-visible .row.selected {
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+@media (max-width: 760px) {
+  .head,
+  .row {
+    grid-template-columns: minmax(0, 1fr) 56px 64px;
+  }
+  .tick:nth-child(2),
+  .tick:nth-child(3),
+  .tick:nth-child(4) {
+    display: none;
+  }
 }
 .row.error .name {
   color: var(--err);

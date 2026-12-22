@@ -15,6 +15,7 @@ import { IngestService } from './ingest/ingest.service.js';
 import { ProjectsService } from './projects/projects.service.js';
 import { PricingService } from './settings/pricing.service.js';
 import { SyncService } from './sync/sync.service.js';
+import { EvalService } from './traces/eval.service.js';
 import { TracesService } from './traces/traces.service.js';
 
 @Module({})
@@ -39,6 +40,7 @@ export class AppModule {
         SyncService,
         PricingService,
         TracesService,
+        EvalService,
         AnalyticsService,
       ],
     };

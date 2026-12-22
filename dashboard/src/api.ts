@@ -7,6 +7,46 @@ export type TraceStatus = 'success' | 'error' | 'incomplete' | 'blocked';
 export type SpanStatus = 'ok' | 'error' | 'running' | 'blocked';
 export type CostStatus = 'complete' | 'partial' | 'unknown' | 'no_usage';
 export type Currency = 'USD' | 'CNY';
+export type TimingMode = 'auto' | 'interval' | 'legacy-point';
+export type UsageStatus = 'complete' | 'partial' | 'unknown';
+export interface AnalyticsQuery {
+  from?: number;
+  to?: number;
+  source?: string;
+  name?: string;
+}
+
+export interface EvalPreviewInput {
+  suite: string;
+  variant: { label: string };
+  caseId: string;
+  input: string;
+  output?: string;
+  assert: {
+    stepsCalled?: string[];
+    stepsSucceeded?: string[];
+    outputNotEmpty?: true;
+    outputContainsAny?: string[];
+  };
+}
+
+export type EvalStep =
+  | { type: 'plan' }
+  | { type: 'tool' | 'skill'; name: string; error?: { code: string } }
+  | { type: 'delegation'; steps: EvalStep[] };
+
+export interface EvalPreview {
+  batch: {
+    schemaVersion: 1;
+    synthetic?: true;
+    suite: string;
+    variant: { label: string };
+    cases: Pick<EvalPreviewInput, 'caseId' | 'input' | 'assert'>[];
+    observations: { caseId: string; output?: string; steps?: EvalStep[] }[];
+  };
+  origin: Pick<EvalPreviewInput, 'suite' | 'caseId' | 'variant'> & { projectId: string; runId: string };
+  warnings: string[];
+}
 
 export interface Cost {
   amount: number | null;
@@ -64,6 +104,8 @@ export interface ProjectStats {
 
 export interface Project {
   id: string;
+  hasAgent?: boolean;
+  hasRag?: boolean;
   kbId: string | null;
   name: string;
   description: string;
@@ -79,6 +121,12 @@ export interface Project {
 
 export interface TraceSummary {
   traceId: string;
+  hasOutput?: boolean;
+  executionErrors?: number;
+  blockedSteps?: number;
+  retries?: number;
+  coverage?: 'complete' | 'missing' | 'conflict';
+  usageStatus?: UsageStatus;
   source: 'elpis-agent' | 'elpis-rag';
   name: string;
   kind: string | null;
@@ -94,6 +142,7 @@ export interface TraceSummary {
   spanCount: number;
   errorCount: number;
   parentTraceId: string | null;
+  parentTraceAvailable?: boolean;
   fileName: string | null;
   importedAt: number;
   cost: Cost;
@@ -112,7 +161,12 @@ export interface Span {
   endedAt: number | null;
   durationMs: number | null;
   elapsedMs: number | null;
-  timing: 'recorded' | 'inferred';
+  timing: 'recorded' | 'inferred' | 'unavailable';
+  ambiguousTiming?: boolean;
+  execution?: 'planned' | 'succeeded' | 'failed' | 'rejected' | 'unknown';
+  retry?: boolean;
+  mcp?: boolean;
+  sandbox?: { executionId: string; operation: string; status: 'success' | 'error' | 'blocked' };
   input?: unknown;
   output?: unknown;
   metadata: Record<string, unknown>;
@@ -128,6 +182,7 @@ export interface Span {
 }
 
 export interface TraceDetail extends TraceSummary {
+  timingMode?: TimingMode;
   input?: unknown;
   output?: unknown;
   metadata: Record<string, unknown>;
@@ -214,6 +269,7 @@ export interface Analytics {
   summary: {
     totalRequests: number;
     successCount: number;
+    outputCount?: number;
     errorCount: number;
     incompleteCount: number;
     blockedCount: number;
@@ -233,6 +289,13 @@ export interface Analytics {
     avgCostPerRequest: { amount: number | null; pricedRequests: number };
     tracesWithStepErrors: number;
     stepErrorCount: number;
+    latencySamples?: number;
+    executionErrorRequests?: number;
+    executionErrors?: number;
+    executionErrorRate?: number | null;
+    blockedSteps?: number;
+    retries?: number;
+    usageStatus?: UsageStatus;
   };
   series: SeriesPoint[];
   models: {
@@ -464,6 +527,12 @@ export async function resetDemoData(): Promise<void> {
   mod.resetDemoState();
 }
 
+/** Keep the demo import behind the same build-time gate as all mock requests. */
+export async function simulateSampleImport(projectId: string, mode: TimingMode) {
+  if (!IS_MOCK) throw new Error('Sample import is only available in the demo');
+  return (await loadDemoApi()).simulateSampleImport(projectId, mode);
+}
+
 async function request<T>(method: string, path: string, body?: unknown, query?: Query): Promise<T> {
   if (IS_MOCK) {
     const mod = await loadDemoApi();
@@ -506,8 +575,9 @@ export const api = {
       request<{ deleted: number }>('POST', `/projects/${enc(id)}/purge`, input),
   },
   uploads: {
-    send: (projectId: string, files: File[]) => {
+    send: (projectId: string, files: File[], timingMode?: TimingMode) => {
       const form = new FormData();
+      if (timingMode) form.append('timingMode', timingMode);
       for (const f of files) {
         form.append('files', f, f.name);
       }
@@ -540,13 +610,15 @@ export const api = {
       request<TraceList>('GET', `/projects/${enc(projectId)}/traces`, undefined, query),
     get: (projectId: string, traceId: string) =>
       request<TraceDetail>('GET', `/projects/${enc(projectId)}/traces/${enc(traceId)}`),
+    evalPreview: (projectId: string, traceId: string, body: EvalPreviewInput) =>
+      request<EvalPreview>('POST', `/projects/${enc(projectId)}/traces/${enc(traceId)}/eval-preview`, body),
     remove: (projectId: string, traceId: string) =>
       request<{ deleted: boolean }>('DELETE', `/projects/${enc(projectId)}/traces/${enc(traceId)}`),
     rawUrl: (projectId: string, traceId: string) =>
       `/api/projects/${enc(projectId)}/traces/${enc(traceId)}/raw`,
     filters: (projectId: string) => request<TraceFilters>('GET', `/projects/${enc(projectId)}/filters`),
   },
-  analytics: (projectId: string, query: { from?: number; to?: number }) =>
+  analytics: (projectId: string, query: AnalyticsQuery) =>
     request<Analytics>('GET', `/projects/${enc(projectId)}/analytics`, undefined, {
       ...query,
       tzOffsetMinutes: -new Date().getTimezoneOffset(),

@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { agentEn, agentZh } from './i18n.agent';
 
 export type Lang = 'en' | 'zh';
 
@@ -50,7 +51,7 @@ type MessageEntry = string | ((params: Params) => string);
 const plural = (count: string | number | undefined, one: string, many: string) =>
   Number(count) === 1 ? one : many;
 
-const en = {
+const baseEn = {
   // Navigation & layout
   'brand.home': 'Back to homepage',
   'nav.project': 'Project',
@@ -122,11 +123,14 @@ const en = {
   // Cost
   'cost.unknown': 'Unknown',
   'cost.hint.noUsage': 'No token usage was recorded, so cost cannot be calculated',
-  'cost.hint.unknown': 'Token usage was recorded, but the model is missing or has no price configured. Configure prices and the project default model in Settings.',
+  'cost.hint.unknown': 'Token usage was recorded, but cost cannot be calculated: the model is missing, has no price configured, or the record has only a total without the input/output split. Prices and the project default model are configured in Settings; a missing split cannot be fixed there.',
+  'cost.hint.noSplit': 'Only a total token count was recorded, without the input/output split. Prices are per input and per output token, so cost cannot be calculated even with a configured price.',
+  'cost.hint.partialNoSplit': 'Only part of the usage could be priced ({tokens} tokens unpriced, including usage recorded without an input/output split); actual cost is at least this amount',
+  'cost.sub.noSplit': 'No input/output split recorded',
   'cost.hint.partial': 'Only part of the usage could be priced ({tokens} tokens unpriced); actual cost is at least this amount',
   'cost.hint.assumed': 'Some usage had no model recorded and is estimated using the project default model price',
   'cost.hint.configured': 'Calculated from configured model prices',
-  'cost.sub.unknown': 'No model price configured',
+  'cost.sub.unknown': 'Cannot be priced',
   'cost.sub.partial': 'Partially unpriced usage',
   'cost.sub.noUsage': 'No token usage',
   'cost.sub.assumed': 'Includes estimate using default model',
@@ -643,9 +647,12 @@ const en = {
   'settings.danger.desc': 'Delete this project along with all its traces, spans, and upload history.',
 } as const satisfies Record<string, MessageEntry>;
 
+// Observe 通用化新增与改写的文案放在 i18n.agent.ts，同名键以那里的为准。
+const en = { ...baseEn, ...agentEn };
+
 export type MessageKey = keyof typeof en;
 
-const zh: Record<MessageKey, MessageEntry> = {
+const baseZh: Record<keyof typeof baseEn, MessageEntry> = {
   // Navigation & layout
   'brand.home': '返回官网首页',
   'nav.project': '项目',
@@ -717,11 +724,14 @@ const zh: Record<MessageKey, MessageEntry> = {
   // Cost
   'cost.unknown': '未知',
   'cost.hint.noUsage': '采集数据中没有 Token 用量，无法计算成本',
-  'cost.hint.unknown': '有 Token 用量，但没有记录模型或未配置该模型的单价。可在设置中配置单价和项目默认模型',
+  'cost.hint.unknown': '有 Token 用量，但无法计算成本：没有记录模型、未配置该模型的单价，或记录里只有总数而没有输入/输出拆分。单价和项目默认模型可在设置中配置；缺少拆分无法通过配置解决',
+  'cost.hint.noSplit': '只记录了 Token 总数，没有输入/输出拆分。单价按输入和输出分别计价，所以即使已配置单价也无法计算成本',
+  'cost.hint.partialNoSplit': '仅部分用量可计价（{tokens} tokens 未计价，其中包含没有输入/输出拆分的用量），实际成本不低于此值',
+  'cost.sub.noSplit': '没有记录输入/输出拆分',
   'cost.hint.partial': '仅部分用量可计价（{tokens} tokens 未计价），实际成本不低于此值',
   'cost.hint.assumed': '部分用量没有记录模型，按项目默认模型的单价估算',
   'cost.hint.configured': '按已配置的模型单价计算',
-  'cost.sub.unknown': '未配置模型单价',
+  'cost.sub.unknown': '无法计价',
   'cost.sub.partial': '部分用量未计价',
   'cost.sub.noUsage': '没有 Token 用量',
   'cost.sub.assumed': '含按默认模型估算的部分',
@@ -1234,6 +1244,8 @@ const zh: Record<MessageKey, MessageEntry> = {
   'settings.danger.title': '删除项目',
   'settings.danger.desc': '删除项目及其全部 Trace、Span 和上传记录。',
 };
+
+const zh: Record<MessageKey, MessageEntry> = { ...baseZh, ...agentZh };
 
 const TABLES: Record<Lang, Record<MessageKey, MessageEntry>> = { en, zh };
 

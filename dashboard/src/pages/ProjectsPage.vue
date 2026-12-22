@@ -1,30 +1,58 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue';
-import { RouterLink, useRouter } from 'vue-router';
-import { api, type AutoUploadReport, type Project, type SyncReport, type SyncStatus } from '../api';
+import { RouterLink, useRoute, useRouter } from 'vue-router';
+import { IS_MOCK, api, type AutoUploadReport, type Project, type SyncReport, type SyncStatus } from '../api';
 import BrandMark from '../components/BrandMark.vue';
 import LangSwitch from '../components/LangSwitch.vue';
-import { formatCompact, formatNumber, formatPercent, formatRelative } from '../lib/format';
-import { t } from '../lib/i18n';
+import { formatCompact, formatDuration, formatNumber, formatPercent, formatRelative } from '../lib/format';
+import { isReadOnlyDemoApp } from '../lib/demo';
+import { t, type MessageKey } from '../lib/i18n';
+import { projectRoute, queryValue } from '../lib/links';
+import { capabilitiesOf } from '../lib/project';
 import { useAsync } from '../lib/useAsync';
 import { LAST_PROJECT_KEY } from '../router';
 
 type CardTheme = 'synced' | 'active' | 'idle';
+type KindFilter = '' | 'agent' | 'rag' | 'empty';
 
+const route = useRoute();
 const router = useRouter();
 const { data: projects, loading, error, run } = useAsync<Project[]>(() => api.projects.list());
-const syncStatus = ref<SyncStatus | null>(null);
 
-async function loadSyncStatus(): Promise<void> {
-  syncStatus.value = await api.sync.status().catch(() => null);
-}
+// 工作台只请求应用列表。RAG 同步状态在用户打开 RAG 同步弹窗时才读取。
+onMounted(run);
 
-onMounted(() => {
-  void run();
-  void loadSyncStatus();
+// ---- 按名称与数据来源筛选（状态在 URL 里，刷新和分享都能还原） ---------------
+const KIND_OPTIONS: { value: KindFilter; labelKey: MessageKey }[] = [
+  { value: '', labelKey: 'apps.filter.all' },
+  { value: 'agent', labelKey: 'apps.filter.agent' },
+  { value: 'rag', labelKey: 'apps.filter.rag' },
+  { value: 'empty', labelKey: 'apps.filter.empty' },
+];
+const search = computed(() => queryValue(route.query, 'q'));
+const kind = computed<KindFilter>(() => {
+  const value = queryValue(route.query, 'kind');
+  return value === 'agent' || value === 'rag' || value === 'empty' ? value : '';
 });
+function patchFilter(next: { q?: string; kind?: string }): void {
+  const merged = { q: search.value, kind: kind.value as string, ...next };
+  void router.replace({ query: { ...route.query, q: merged.q.trim() || undefined, kind: merged.kind || undefined } });
+}
+const hasFilter = computed(() => !!search.value || !!kind.value);
 
-// ---- 勾选对比 ---------------------------------------------------------------
+const visible = computed(() => {
+  const needle = search.value.trim().toLowerCase();
+  return (projects.value ?? []).filter((p) => {
+    const caps = capabilitiesOf(p);
+    if (kind.value === 'agent' && !caps.hasAgent) return false;
+    if (kind.value === 'rag' && !caps.hasRag) return false;
+    if (kind.value === 'empty' && caps.kind !== 'empty') return false;
+    return !needle || p.name.toLowerCase().includes(needle) || (p.kbId ?? '').toLowerCase().includes(needle);
+  });
+});
+const ragProjects = computed(() => (projects.value ?? []).filter((p) => capabilitiesOf(p).hasRag));
+
+// ---- 勾选对比（仅 RAG 知识库） ------------------------------------------------
 const selectedIds = ref<string[]>([]);
 function toggleSelect(id: string): void {
   const set = new Set(selectedIds.value);
@@ -34,10 +62,20 @@ function toggleSelect(id: string): void {
 }
 function openCompare(): void {
   const ids = selectedIds.value.length ? selectedIds.value : undefined;
-  void router.push({ path: '/compare', query: ids ? { ids: ids.join(',') } : undefined });
+  void router.push({ name: 'compare', query: ids ? { ids: ids.join(',') } : undefined });
 }
 
-// ---- 新建知识库弹窗 ---------------------------------------------------------
+// ---- 弹窗：打开时聚焦第一个输入，关闭后把焦点还给触发按钮 ---------------------
+let lastFocus: HTMLElement | null = null;
+function rememberFocus(): void {
+  lastFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+}
+function restoreFocus(): void {
+  lastFocus?.focus?.();
+  lastFocus = null;
+}
+
+// ---- 新建应用 ---------------------------------------------------------------
 const creating = ref(false);
 const form = ref({ name: '', kbId: '', description: '' });
 const formError = ref<string | null>(null);
@@ -45,27 +83,38 @@ const saving = ref(false);
 const nameInput = ref<HTMLInputElement | null>(null);
 
 async function openCreate(): Promise<void> {
+  rememberFocus();
   form.value = { name: '', kbId: '', description: '' };
   formError.value = null;
   creating.value = true;
   await nextTick();
   nameInput.value?.focus();
 }
+function closeCreate(): void {
+  creating.value = false;
+  restoreFocus();
+}
 
 async function create(): Promise<void> {
-  if (!form.value.name.trim()) {
-    formError.value = t('projects.modal.nameRequired');
+  const name = form.value.name.trim();
+  if (!name) {
+    formError.value = t('apps.modal.nameRequired');
+    nameInput.value?.focus();
     return;
   }
   saving.value = true;
   formError.value = null;
   try {
+    // 普通应用只需要名称；只有用户主动填写时才带知识库 ID，不为 Agent 应用创建占位知识库。
+    const kbId = form.value.kbId.trim();
+    const description = form.value.description.trim();
     const project = await api.projects.create({
-      name: form.value.name.trim(),
-      kbId: form.value.kbId.trim() || null,
-      description: form.value.description.trim() || undefined,
+      name,
+      ...(kbId ? { kbId } : {}),
+      ...(description ? { description } : {}),
     });
-    void router.push(`/kb/${project.id}/upload`);
+    creating.value = false;
+    void router.push(projectRoute(project.id, 'upload', kbId ? { mode: 'rag' } : undefined));
   } catch (e) {
     formError.value = e instanceof Error ? e.message : String(e);
   } finally {
@@ -73,8 +122,9 @@ async function create(): Promise<void> {
   }
 }
 
-// ---- 同步本地目录弹窗 -------------------------------------------------------
+// ---- RAG：同步本地目录（独立入口） -------------------------------------------
 const syncOpen = ref(false);
+const syncStatus = ref<SyncStatus | null>(null);
 const syncDir = ref('');
 const syncing = ref(false);
 const syncError = ref<string | null>(null);
@@ -82,14 +132,26 @@ const syncReport = ref<SyncReport | null>(null);
 const autoUploading = ref(false);
 const autoReport = ref<AutoUploadReport | null>(null);
 const autoFileInput = ref<HTMLInputElement | null>(null);
+const syncDirInput = ref<HTMLInputElement | null>(null);
+
+async function loadSyncStatus(): Promise<void> {
+  syncStatus.value = await api.sync.status().catch(() => null);
+}
 
 async function openSync(): Promise<void> {
+  rememberFocus();
   syncError.value = null;
   syncReport.value = null;
   autoReport.value = null;
+  syncOpen.value = true;
   await loadSyncStatus();
   syncDir.value = syncStatus.value?.dataDir || syncStatus.value?.suggestedDataDir || '';
-  syncOpen.value = true;
+  await nextTick();
+  syncDirInput.value?.focus();
+}
+function closeSync(): void {
+  syncOpen.value = false;
+  restoreFocus();
 }
 
 async function runSync(): Promise<void> {
@@ -145,6 +207,8 @@ const summary = computed(() => {
   return { count: list.length, docs, chunks, traces, tokens: hasTokens ? tokens : null };
 });
 
+const hasData = (p: Project) => p.stats.traceCount > 0 || p.stats.documentCount > 0;
+
 function cardTheme(p: Project): CardTheme {
   if (p.config || p.stats.documentCount > 0) return 'synced';
   if (p.stats.traceCount > 0) return 'active';
@@ -187,8 +251,11 @@ function onCardPointerMove(event: PointerEvent): void {
 }
 
 async function remove(project: Project): Promise<void> {
+  if (isReadOnlyDemoApp(project.id)) {
+    return;
+  }
   const n = project.stats.traceCount;
-  if (!window.confirm(t('projects.confirmDelete', { name: project.name, count: n }))) {
+  if (!window.confirm(t('apps.confirmDelete', { name: project.name, count: n }))) {
     return;
   }
   try {
@@ -216,19 +283,22 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
 
     <header class="topbar">
       <div class="topbar-inner">
-        <BrandMark class="brand-glow" />
-        <div class="row" style="gap: 10px">
-          <button type="button" class="btn-ghost-glass" @click="openSync">
+        <div class="row" style="gap: 10px; min-width: 0">
+          <BrandMark class="brand-glow" />
+          <span v-if="IS_MOCK" class="demo-chip" :title="t('demo.chipTitle')">{{ t('demo.chip') }}</span>
+        </div>
+        <div class="row top-actions">
+          <button type="button" class="btn-ghost-glass" data-action="rag-sync" :title="t('apps.ragSyncTitle')" :aria-label="t('apps.ragSync')" @click="openSync">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8M3 3v5h5M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16M16 16h5v5" />
             </svg>
-            <span>{{ t('projects.sync') }}</span>
+            <span>{{ t('apps.ragSync') }}</span>
           </button>
-          <button v-if="(projects?.length ?? 0) >= 1" type="button" class="btn-ghost-glass" @click="openCompare">
+          <button v-if="ragProjects.length >= 1" type="button" class="btn-ghost-glass" data-action="compare" :aria-label="t('nav.compare')" @click="openCompare">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M9 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4M12 2v20" />
             </svg>
-            <span>{{ selectedIds.length >= 2 ? t('projects.compareSelected', { count: selectedIds.length }) : t('projects.compare') }}</span>
+            <span>{{ selectedIds.length >= 2 ? t('projects.compareSelected', { count: selectedIds.length }) : t('nav.compare') }}</span>
           </button>
           <LangSwitch />
         </div>
@@ -236,80 +306,118 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
     </header>
 
     <main class="shell-page">
+      <div v-if="IS_MOCK" class="demo-banner" role="note">
+        <strong>{{ t('demo.bannerTitle') }}</strong>
+        <span>{{ t('demo.bannerBody') }}</span>
+      </div>
+
       <section class="hero">
         <div class="hero-copy">
           <div class="eyebrow">
             <span class="eyebrow-dot" aria-hidden="true" />
-            <span>{{ t('projects.eyebrow') }}</span>
+            <span>{{ t('apps.eyebrow') }}</span>
           </div>
-          <h1 class="hero-title">{{ t('projects.title') }}</h1>
-          <p class="hero-desc">{{ t('projects.desc') }}</p>
+          <h1 class="hero-title">{{ t('apps.title') }}</h1>
+          <p class="hero-desc">{{ t('apps.desc') }}</p>
         </div>
 
         <div class="hero-actions">
-          <button type="button" class="btn-cta" @click="openCreate">
+          <button type="button" class="btn-cta" data-action="new-app" @click="openCreate">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true">
               <path d="M12 5v14M5 12h14" />
             </svg>
-            <span>{{ t('projects.new') }}</span>
+            <span>{{ t('apps.new') }}</span>
           </button>
         </div>
       </section>
 
-      <section v-if="projects && projects.length" class="telemetry-strip" :aria-label="t('projects.eyebrow')">
+      <section v-if="projects && projects.length" class="telemetry-strip" :aria-label="t('apps.summaryAria')">
         <div class="tele-item">
-          <span class="tele-k">{{ t('projects.summary.projects') }}</span>
+          <span class="tele-k">{{ t('apps.summary.apps') }}</span>
           <span class="tele-v num">{{ formatNumber(summary.count) }}</span>
         </div>
         <div class="tele-sep" aria-hidden="true" />
         <div class="tele-item">
-          <span class="tele-k">{{ t('projects.summary.docs') }}</span>
-          <span class="tele-v num">{{ formatNumber(summary.docs) }}</span>
-        </div>
-        <div class="tele-sep" aria-hidden="true" />
-        <div class="tele-item">
-          <span class="tele-k">{{ t('projects.summary.chunks') }}</span>
-          <span class="tele-v num">{{ formatCompact(summary.chunks) }}</span>
-        </div>
-        <div class="tele-sep" aria-hidden="true" />
-        <div class="tele-item">
-          <span class="tele-k">Traces</span>
+          <span class="tele-k">{{ t('apps.summary.requests') }}</span>
           <span class="tele-v num">{{ formatNumber(summary.traces) }}</span>
         </div>
         <div class="tele-sep" aria-hidden="true" />
         <div class="tele-item">
           <span class="tele-k">Tokens</span>
-          <span class="tele-v num">{{ summary.tokens === null ? '—' : formatCompact(summary.tokens) }}</span>
+          <span class="tele-v num">{{ summary.tokens === null ? t('common.unrecorded') : formatCompact(summary.tokens) }}</span>
         </div>
+        <template v-if="ragProjects.length">
+          <div class="tele-sep" aria-hidden="true" />
+          <div class="tele-item">
+            <span class="tele-k">{{ t('projects.summary.docs') }}</span>
+            <span class="tele-v num">{{ formatNumber(summary.docs) }}</span>
+          </div>
+          <div class="tele-sep" aria-hidden="true" />
+          <div class="tele-item">
+            <span class="tele-k">{{ t('projects.summary.chunks') }}</span>
+            <span class="tele-v num">{{ formatCompact(summary.chunks) }}</span>
+          </div>
+        </template>
       </section>
 
-      <div v-if="error" class="alert hero-alert">{{ error }}</div>
+      <section v-if="projects && projects.length" class="toolbar" :aria-label="t('apps.filter.aria')">
+        <input
+          class="input app-search"
+          type="search"
+          :value="search"
+          :placeholder="t('apps.filter.searchPlaceholder')"
+          :aria-label="t('apps.filter.searchAria')"
+          @input="patchFilter({ q: ($event.target as HTMLInputElement).value })"
+        />
+        <div class="kind-seg" role="group" :aria-label="t('apps.filter.kindAria')">
+          <button
+            v-for="o in KIND_OPTIONS"
+            :key="o.value"
+            type="button"
+            :class="{ active: kind === o.value }"
+            :aria-pressed="kind === o.value"
+            :data-kind="o.value || 'all'"
+            @click="patchFilter({ kind: o.value })"
+          >{{ t(o.labelKey) }}</button>
+        </div>
+        <span class="muted num result-count" aria-live="polite">{{ t('apps.filter.count', { shown: visible.length, total: projects.length }) }}</span>
+      </section>
 
-      <section v-if="loading && !projects" class="projects-grid">
+      <div v-if="error" class="alert hero-alert" role="alert">
+        <span>{{ error }}</span>
+        <button type="button" class="btn sm" style="margin-left: 10px" @click="run">{{ t('common.retry') }}</button>
+      </div>
+
+      <section v-if="loading && !projects" class="projects-grid" aria-busy="true" :aria-label="t('common.loading')">
         <div v-for="i in 3" :key="i" class="skeleton-card" />
       </section>
 
       <section v-else-if="projects && !projects.length" class="empty-stage">
         <div class="empty-ring" aria-hidden="true">
           <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <ellipse cx="12" cy="6" rx="7" ry="3" />
-            <path d="M5 6v6c0 1.66 3.13 3 7 3s7-1.34 7-3V6" />
-            <path d="M5 12v6c0 1.66 3.13 3 7 3s7-1.34 7-3v-6" />
+            <path d="M4 6h16M4 12h10M4 18h13" />
           </svg>
         </div>
-        <h2 class="empty-title">{{ t('projects.emptyTitle') }}</h2>
-        <p class="empty-desc">{{ t('projects.emptyDesc') }}</p>
-        <div class="row" style="gap: 10px">
-          <button type="button" class="btn-cta" @click="openSync">{{ t('projects.sync') }}</button>
-          <button type="button" class="btn-ghost-glass lg" @click="openCreate">{{ t('projects.new') }}</button>
+        <h2 class="empty-title">{{ t('apps.emptyTitle') }}</h2>
+        <p class="empty-desc">{{ t('apps.emptyDesc') }}</p>
+        <div class="row wrap" style="gap: 10px; justify-content: center">
+          <button type="button" class="btn-cta" @click="openCreate">{{ t('apps.new') }}</button>
+          <button type="button" class="btn-ghost-glass lg" @click="openSync">{{ t('apps.ragSync') }}</button>
         </div>
+      </section>
+
+      <section v-else-if="projects && !visible.length" class="empty-stage compact">
+        <h2 class="empty-title">{{ t('apps.noMatchTitle') }}</h2>
+        <p class="empty-desc">{{ t('apps.noMatchDesc') }}</p>
+        <button type="button" class="btn-ghost-glass lg" @click="patchFilter({ q: '', kind: '' })">{{ t('common.clearFilters') }}</button>
       </section>
 
       <section v-else-if="projects" class="projects-grid">
         <article
-          v-for="(p, idx) in projects"
+          v-for="(p, idx) in visible"
           :key="p.id"
           class="project-card"
+          :data-app-id="p.id"
           :class="[`theme-${cardTheme(p)}`, { 'has-error': p.stats.errorTraceCount > 0, selected: selectedIds.includes(p.id) }]"
           :style="{ '--stagger': `${Math.min(idx, 8) * 50}ms` }"
           @pointermove="onCardPointerMove"
@@ -318,35 +426,44 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
           <div class="card-border-glow" aria-hidden="true" />
           <div class="card-top-beam" aria-hidden="true" />
 
-          <RouterLink :to="`/kb/${p.id}/${p.stats.traceCount || p.stats.documentCount ? 'overview' : 'upload'}`" class="card-main">
+          <RouterLink :to="projectRoute(p.id, hasData(p) ? 'overview' : 'upload')" class="card-main">
             <div class="card-header">
               <div class="project-avatar" aria-hidden="true">
-                <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <svg v-if="capabilitiesOf(p).hasRag" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
                   <ellipse cx="12" cy="6" rx="7" ry="3" />
                   <path d="M5 6v6c0 1.66 3.13 3 7 3s7-1.34 7-3V6" />
                   <path d="M5 12v6c0 1.66 3.13 3 7 3s7-1.34 7-3v-6" />
                 </svg>
+                <svg v-else width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="6" cy="6" r="2.5" /><circle cx="18" cy="12" r="2.5" /><circle cx="6" cy="18" r="2.5" />
+                  <path d="M8.5 6.8l7 4M8.5 17.2l7-4" />
+                </svg>
                 <span
                   class="status-dot"
-                  :class="p.stats.traceCount === 0 && p.stats.documentCount === 0 ? 'idle' : p.stats.errorTraceCount > 0 ? 'err' : 'ok'"
+                  :class="!hasData(p) ? 'idle' : p.stats.errorTraceCount > 0 ? 'err' : 'ok'"
                 />
               </div>
 
               <div class="title-block">
                 <div class="title-row">
-                  <h2 class="project-name ellipsis">{{ p.name }}</h2>
+                  <h2 class="project-name ellipsis" :title="p.name">{{ p.name }}</h2>
                   <svg class="open-arrow" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                     <path d="M7 17L17 7M9 7h8v8" />
                   </svg>
                 </div>
-                <p v-if="p.kbId" class="kb-id-line mono ellipsis" :title="p.kbId">{{ p.kbId }}</p>
-                <p class="project-desc" :class="{ muted: !p.description }">
+                <div class="kind-row">
+                  <span v-if="capabilitiesOf(p).hasAgent" class="kind-pill agent">Agent</span>
+                  <span v-if="capabilitiesOf(p).hasRag" class="kind-pill rag">RAG</span>
+                  <span v-if="capabilitiesOf(p).kind === 'empty'" class="kind-pill">{{ t('apps.kind.empty') }}</span>
+                  <span v-if="p.kbId" class="kb-id-line mono ellipsis" :title="p.kbId">{{ p.kbId }}</span>
+                </div>
+                <p class="project-desc" :class="{ muted: !p.description }" :title="p.description || undefined">
                   {{ p.description || t('projects.noDesc') }}
                 </p>
               </div>
 
               <label
-                v-if="projects.length >= 2"
+                v-if="capabilitiesOf(p).hasRag && ragProjects.length >= 2"
                 class="compare-check"
                 :title="t('projects.selectForCompare')"
                 @click.stop
@@ -366,27 +483,39 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
 
             <div class="metrics-grid">
               <div class="metric-tile">
-                <span class="metric-k">Traces</span>
+                <span class="metric-k">{{ t('apps.card.requests') }}</span>
                 <span class="metric-v num">{{ formatNumber(p.stats.rootTraceCount) }}</span>
               </div>
-              <div class="metric-tile">
-                <span class="metric-k">{{ t('projects.top1Score') }}</span>
-                <span class="metric-v num accent">{{ fmtScore(p.stats.avgTop1Score) }}</span>
-              </div>
-              <div class="metric-tile">
-                <span class="metric-k">{{ t('projects.docsChunks') }}</span>
-                <span class="metric-v num">{{ p.stats.documentCount }} <span class="slash">/</span> {{ formatCompact(p.stats.chunkCount) }}</span>
-              </div>
               <div class="metric-tile" :class="{ 'is-err': p.stats.errorTraceCount > 0 }">
-                <span class="metric-k">{{ t('projects.failed') }}</span>
+                <span class="metric-k">{{ t('apps.card.runErrors') }}</span>
                 <span class="metric-v num">{{ formatNumber(p.stats.errorTraceCount) }}</span>
               </div>
+              <template v-if="capabilitiesOf(p).hasRag">
+                <div class="metric-tile">
+                  <span class="metric-k">{{ t('projects.top1Score') }}</span>
+                  <span class="metric-v num accent">{{ fmtScore(p.stats.avgTop1Score) }}</span>
+                </div>
+                <div class="metric-tile">
+                  <span class="metric-k">{{ t('projects.docsChunks') }}</span>
+                  <span class="metric-v num">{{ p.stats.documentCount }} <span class="slash">/</span> {{ formatCompact(p.stats.chunkCount) }}</span>
+                </div>
+              </template>
+              <template v-else>
+                <div class="metric-tile">
+                  <span class="metric-k">{{ t('apps.card.p95') }}</span>
+                  <span class="metric-v num">{{ formatDuration(p.stats.p95LatencyMs) }}</span>
+                </div>
+                <div class="metric-tile">
+                  <span class="metric-k">Tokens</span>
+                  <span class="metric-v num" :class="{ dim: p.stats.totalTokens === null }">{{ p.stats.totalTokens === null ? t('common.unrecorded') : formatCompact(p.stats.totalTokens) }}</span>
+                </div>
+              </template>
             </div>
 
             <div class="health-wrap">
               <template v-if="healthInfo(p)">
                 <div class="health-meta">
-                  <span class="health-k">{{ t('projects.health.label') }}</span>
+                  <span class="health-k">{{ t('apps.card.completed') }}</span>
                   <span class="health-v num" :class="{ err: healthInfo(p)!.hasError }">
                     {{ healthInfo(p)!.rate }}
                     <span v-if="p.stats.zeroHitCount" class="zero-tag">
@@ -402,7 +531,7 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
               </template>
               <template v-else>
                 <div class="health-meta">
-                  <span class="health-k">{{ t('projects.health.label') }}</span>
+                  <span class="health-k">{{ t('apps.card.completed') }}</span>
                   <span class="health-ready">{{ t('projects.health.ready') }}</span>
                 </div>
                 <div class="health-track idle" aria-hidden="true" />
@@ -422,10 +551,11 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
             </span>
 
             <div class="card-actions">
-              <RouterLink class="action-btn" :to="`/kb/${p.id}/documents`">{{ t('nav.documents') }}</RouterLink>
-              <RouterLink class="action-btn" :to="`/kb/${p.id}/upload`">{{ t('common.upload') }}</RouterLink>
-              <RouterLink class="action-btn" :to="`/kb/${p.id}/settings`">{{ t('common.settings') }}</RouterLink>
-              <button type="button" class="action-btn danger" :aria-label="t('common.delete')" :title="t('common.delete')" @click="remove(p)">
+              <RouterLink v-if="capabilitiesOf(p).hasRag" class="action-btn" :to="projectRoute(p.id, 'documents')">{{ t('nav.documents') }}</RouterLink>
+              <RouterLink class="action-btn" :to="projectRoute(p.id, 'upload')">{{ t('common.upload') }}</RouterLink>
+              <RouterLink class="action-btn" :to="projectRoute(p.id, 'settings')">{{ t('common.settings') }}</RouterLink>
+              <span v-if="isReadOnlyDemoApp(p.id)" class="action-btn read-only" data-state="read-only" :title="t('demo.readOnly.note')">{{ t('demo.readOnly.badge') }}</span>
+              <button v-else type="button" class="action-btn danger" data-action="delete-app" :aria-label="t('apps.deleteAria', { name: p.name })" :title="t('common.delete')" @click="remove(p)">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
                 </svg>
@@ -434,28 +564,28 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
           </footer>
         </article>
 
-        <button type="button" class="create-card" :style="{ '--stagger': `${Math.min(projects.length, 8) * 50}ms` }" @click="openCreate">
+        <button v-if="!hasFilter" type="button" class="create-card" :style="{ '--stagger': `${Math.min(visible.length, 8) * 50}ms` }" @click="openCreate">
           <span class="create-icon" aria-hidden="true">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
               <path d="M12 5v14M5 12h14" />
             </svg>
           </span>
-          <span class="create-title">{{ t('projects.createCard.title') }}</span>
-          <span class="create-desc">{{ t('projects.createCard.desc') }}</span>
+          <span class="create-title">{{ t('apps.createCard.title') }}</span>
+          <span class="create-desc">{{ t('apps.createCard.desc') }}</span>
         </button>
       </section>
     </main>
 
-    <!-- 新建知识库弹窗 -->
-    <div v-if="creating" class="modal-backdrop glass-backdrop" @click.self="creating = false" @keydown.esc="creating = false">
+    <!-- 新建应用弹窗：只填名称即可 -->
+    <div v-if="creating" class="modal-backdrop glass-backdrop" @click.self="closeCreate" @keydown.esc="closeCreate">
       <form class="modal glass-modal" role="dialog" aria-modal="true" aria-labelledby="create-title" @submit.prevent="create">
         <div class="modal-beam" aria-hidden="true" />
         <div class="modal-head-row">
           <div>
-            <h2 id="create-title">{{ t('projects.modal.title') }}</h2>
-            <p class="modal-sub">{{ t('projects.modal.subtitle') }}</p>
+            <h2 id="create-title">{{ t('apps.modal.title') }}</h2>
+            <p class="modal-sub">{{ t('apps.modal.subtitle') }}</p>
           </div>
-          <button type="button" class="modal-close" :aria-label="t('projects.modal.close')" @click="creating = false">
+          <button type="button" class="modal-close" :aria-label="t('projects.modal.close')" @click="closeCreate">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <path d="M6 6l12 12M18 6L6 18" />
             </svg>
@@ -464,28 +594,31 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
         <div class="modal-body">
           <div class="field">
             <label for="project-name">{{ t('projects.modal.name') }}</label>
-            <input id="project-name" ref="nameInput" v-model="form.name" class="input" maxlength="80" :placeholder="t('projects.modal.namePlaceholder')" />
-          </div>
-          <div class="field">
-            <label for="project-kbid">{{ t('projects.modal.kbId') }}</label>
-            <input id="project-kbid" v-model="form.kbId" class="input mono" maxlength="120" :placeholder="t('projects.modal.kbIdPlaceholder')" />
-            <span class="hint">{{ t('projects.modal.kbIdHint') }}</span>
+            <input id="project-name" ref="nameInput" v-model="form.name" class="input" maxlength="80" autocomplete="off" :placeholder="t('apps.modal.namePlaceholder')" :aria-invalid="!!formError" />
           </div>
           <div class="field">
             <label for="project-desc">{{ t('projects.modal.desc') }}</label>
-            <textarea id="project-desc" v-model="form.description" class="input" rows="2" maxlength="500" :placeholder="t('projects.modal.descPlaceholder')" />
+            <textarea id="project-desc" v-model="form.description" class="input" rows="2" maxlength="500" :placeholder="t('apps.modal.descPlaceholder')" />
           </div>
-          <div v-if="formError" class="alert">{{ formError }}</div>
+          <details class="rag-opt">
+            <summary>{{ t('apps.modal.ragToggle') }}</summary>
+            <div class="field" style="margin-top: 10px">
+              <label for="project-kbid">{{ t('projects.modal.kbId') }}</label>
+              <input id="project-kbid" v-model="form.kbId" class="input mono" maxlength="120" autocomplete="off" :placeholder="t('projects.modal.kbIdPlaceholder')" />
+              <span class="hint">{{ t('apps.modal.kbIdHint') }}</span>
+            </div>
+          </details>
+          <div v-if="formError" class="alert" role="alert">{{ formError }}</div>
         </div>
         <div class="modal-foot">
-          <button type="button" class="btn" @click="creating = false">{{ t('common.cancel') }}</button>
-          <button type="submit" class="btn-cta sm" :disabled="saving">{{ saving ? t('projects.modal.creating') : t('projects.modal.submit') }}</button>
+          <button type="button" class="btn" @click="closeCreate">{{ t('common.cancel') }}</button>
+          <button type="submit" class="btn-cta sm" :disabled="saving">{{ saving ? t('projects.modal.creating') : t('apps.modal.submit') }}</button>
         </div>
       </form>
     </div>
 
-    <!-- 同步本地目录弹窗 -->
-    <div v-if="syncOpen" class="modal-backdrop glass-backdrop" @click.self="syncOpen = false" @keydown.esc="syncOpen = false">
+    <!-- RAG：同步本地目录弹窗 -->
+    <div v-if="syncOpen" class="modal-backdrop glass-backdrop" @click.self="closeSync" @keydown.esc="closeSync">
       <div class="modal glass-modal wide-modal" role="dialog" aria-modal="true" aria-labelledby="sync-title">
         <div class="modal-beam" aria-hidden="true" />
         <div class="modal-head-row">
@@ -493,18 +626,19 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
             <h2 id="sync-title">{{ t('sync.title') }}</h2>
             <p class="modal-sub">{{ t('sync.subtitle') }}</p>
           </div>
-          <button type="button" class="modal-close" :aria-label="t('projects.modal.close')" @click="syncOpen = false">
+          <button type="button" class="modal-close" :aria-label="t('projects.modal.close')" @click="closeSync">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
               <path d="M6 6l12 12M18 6L6 18" />
             </svg>
           </button>
         </div>
         <div class="modal-body">
+          <div v-if="IS_MOCK" class="alert warn">{{ t('demo.syncUnavailable') }}</div>
           <div class="field">
             <label for="sync-dir">{{ t('sync.dirLabel') }}</label>
-            <div class="row" style="gap: 8px">
-              <input id="sync-dir" v-model="syncDir" class="input mono grow" :placeholder="t('sync.dirPlaceholder')" />
-              <button type="button" class="btn-cta sm" :disabled="syncing" @click="runSync">
+            <div class="row wrap" style="gap: 8px">
+              <input id="sync-dir" ref="syncDirInput" v-model="syncDir" class="input mono grow" :disabled="IS_MOCK" :placeholder="t('sync.dirPlaceholder')" />
+              <button type="button" class="btn-cta sm" :disabled="syncing || IS_MOCK" @click="runSync">
                 {{ syncing ? t('sync.running') : t('sync.run') }}
               </button>
             </div>
@@ -521,7 +655,7 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
             </span>
           </div>
 
-          <div v-if="syncError" class="alert">{{ syncError }}</div>
+          <div v-if="syncError" class="alert" role="alert">{{ syncError }}</div>
           <div v-if="syncReport" class="alert info">
             {{
               t('sync.done', {
@@ -540,17 +674,18 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
             <ul class="err-list"><li v-for="(e, i) in syncReport.errors.slice(0, 5)" :key="i" class="mono">{{ e }}</li></ul>
           </div>
 
-          <div class="auto-divider" />
-
-          <div class="field">
-            <label>{{ t('sync.autoUploadTitle') }}</label>
-            <div class="row">
-              <button type="button" class="btn" :disabled="autoUploading" @click="autoFileInput?.click()">
-                {{ autoUploading ? t('sync.running') : t('sync.autoUploadBtn') }}
-              </button>
-              <input ref="autoFileInput" type="file" multiple accept=".json,.jsonl,.ndjson,application/json" hidden @change="onAutoPick" />
+          <template v-if="!IS_MOCK">
+            <div class="auto-divider" />
+            <div class="field">
+              <label>{{ t('sync.autoUploadTitle') }}</label>
+              <div class="row">
+                <button type="button" class="btn" :disabled="autoUploading" @click="autoFileInput?.click()">
+                  {{ autoUploading ? t('sync.running') : t('sync.autoUploadBtn') }}
+                </button>
+                <input ref="autoFileInput" type="file" multiple accept=".json,.jsonl,.ndjson,application/json" hidden @change="onAutoPick" />
+              </div>
             </div>
-          </div>
+          </template>
           <div v-if="autoReport" class="alert info">
             {{
               t('sync.autoUploadDone', {
@@ -563,7 +698,7 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
           </div>
         </div>
         <div class="modal-foot">
-          <button type="button" class="btn" @click="syncOpen = false">{{ t('projects.modal.close') }}</button>
+          <button type="button" class="btn" @click="closeSync">{{ t('projects.modal.close') }}</button>
         </div>
       </div>
     </div>
@@ -1095,5 +1230,134 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
 @media (prefers-reduced-motion: reduce) {
   .eyebrow-dot, .project-card, .create-card, .glass-modal { animation: none; }
   .project-card, .create-card, .btn-cta, .card-spotlight, .card-border-glow, .open-arrow { transition: none; }
+}
+</style>
+
+<!-- 应用工作台新增的样式：筛选条、来源标记、Demo 标识与窄屏适配 -->
+<style scoped>
+.top-actions { gap: 8px; flex: none; }
+.demo-chip {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(251, 191, 36, 0.4);
+  background: rgba(251, 191, 36, 0.1);
+  color: #fcd34d;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: help;
+}
+.demo-banner {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-bottom: 20px;
+  padding: 9px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  background: rgba(251, 191, 36, 0.07);
+  color: #cbd5e1;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.demo-banner strong { color: #fcd34d; font-weight: 600; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+.app-search { width: 260px; max-width: 100%; height: 34px; background-color: rgba(17, 21, 28, 0.8); }
+.kind-seg {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  background: rgba(15, 19, 26, 0.78);
+}
+.kind-seg button {
+  height: 26px;
+  padding: 0 11px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.14s ease, background-color 0.14s ease;
+}
+.kind-seg button:hover { color: var(--text); }
+.kind-seg button.active {
+  background: rgba(45, 212, 191, 0.16);
+  color: #5eead4;
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px rgba(45, 212, 191, 0.28);
+}
+.result-count { font-size: 12px; }
+
+.kind-row { display: flex; align-items: center; gap: 5px; min-width: 0; margin-top: 4px; }
+.kind-row .kb-id-line { margin: 0; min-width: 0; }
+.kind-pill {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: #778296;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+}
+.kind-pill.agent { border-color: rgba(56, 189, 248, 0.35); color: #7dd3fc; }
+.kind-pill.rag { border-color: rgba(45, 212, 191, 0.35); color: #5eead4; }
+.metric-v.dim { font-size: 13px; line-height: 27px; font-weight: 500; color: #778296; }
+.empty-stage.compact { padding: 40px 24px; }
+.empty-stage.compact .empty-title { margin-top: 0; }
+
+.rag-opt {
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(9, 12, 17, 0.45);
+}
+.rag-opt summary { color: #94a3b8; font-size: 12.5px; cursor: pointer; }
+.rag-opt summary:hover { color: #e2e8f0; }
+
+.btn-ghost-glass:focus-visible,
+.btn-cta:focus-visible,
+.kind-seg button:focus-visible,
+.action-btn:focus-visible,
+.create-card:focus-visible,
+.modal-close:focus-visible,
+.rag-opt summary:focus-visible {
+  outline: 2px solid #5eead4;
+  outline-offset: 2px;
+}
+.card-main:focus-visible { outline: 2px solid #5eead4; outline-offset: -2px; border-radius: 16px 16px 0 0; }
+
+@media (max-width: 700px) {
+  .topbar-inner { gap: 8px; }
+  .top-actions .btn-ghost-glass { padding: 0 9px; }
+  .top-actions .btn-ghost-glass span { display: none; }
+  .app-search { width: 100%; }
+  .kind-seg { max-width: 100%; overflow-x: auto; }
+  .card-foot { flex-wrap: wrap; padding-left: 12px; }
+  .card-actions { margin-left: auto; }
+  .hero-actions, .hero-actions .btn-cta { width: 100%; }
+  .glass-modal .modal-body { padding: 12px 16px 16px; }
+}
+@media (max-width: 420px) {
+  .topbar-inner { padding: 0 12px; }
+  .demo-chip { display: none; }
+}
+.action-btn.read-only {
+  cursor: default;
+  color: var(--text-3);
+  white-space: nowrap;
 }
 </style>

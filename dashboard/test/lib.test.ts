@@ -195,3 +195,37 @@ describe('upload helpers', () => {
     ).toEqual({ files: 3, created: 1, updated: 1, unchanged: 1, failed: 2 });
   });
 });
+
+describe('cost reasons and recorded zeros', async () => {
+  const { costHint, missingSplit } = await import('../src/lib/format');
+  const { hasCost, hasUsage } = await import('../src/lib/analyticsCharts');
+  const cost = (status: string, amount: number | null = null) => ({ amount, status, pricedTokens: 0, unpricedTokens: 88, assumedModel: false }) as never;
+
+  it('tells a missing input/output split apart from a missing price', () => {
+    const totalOnly = { inputTokens: null, outputTokens: null, totalTokens: 88 };
+    expect(missingSplit(cost('unknown'), totalOnly)).toBe(true);
+    expect(missingSplit(cost('partial', 0.1), { inputTokens: 10, outputTokens: null, totalTokens: 88 })).toBe(true);
+    expect(missingSplit(cost('unknown'), { inputTokens: 60, outputTokens: 28, totalTokens: 88 })).toBe(false);
+    expect(missingSplit(cost('unknown'), { inputTokens: null, outputTokens: null, totalTokens: 0 })).toBe(false);
+    expect(missingSplit(cost('complete', 0.1), totalOnly)).toBe(false);
+    expect(missingSplit(cost('no_usage'), totalOnly)).toBe(false);
+    expect(missingSplit(cost('unknown'), undefined)).toBe(false);
+
+    expect(costHint(cost('unknown'), totalOnly)).toMatch(/input\/output split/);
+    expect(costHint(cost('unknown'), totalOnly)).not.toMatch(/no price configured/);
+    // 不知道用量拆分时，通用说明要把三种原因都列出来
+    expect(costHint(cost('unknown'))).toMatch(/model is missing.*no price configured.*input\/output split/);
+    expect(costHint(cost('partial', 0.1), totalOnly)).toMatch(/without an input\/output split/);
+  });
+
+  it('treats recorded zero usage and a computed zero cost as data, not as missing', () => {
+    const analytics = (totalTokens: number | null, amount: number | null, point = { totalTokens: 0, cost: amount }) =>
+      ({ summary: { totalTokens, cost: { amount } }, series: [point] }) as never;
+    expect(hasUsage(analytics(0, 0))).toBe(true);
+    expect(hasUsage(analytics(null, null))).toBe(false);
+    expect(hasUsage(analytics(null, null, { totalTokens: 5, cost: null }))).toBe(true);
+    expect(hasUsage(null)).toBe(false);
+    expect(hasCost(analytics(0, 0))).toBe(true);
+    expect(hasCost(analytics(88, null))).toBe(false);
+  });
+});

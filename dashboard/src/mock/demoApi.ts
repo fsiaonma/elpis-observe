@@ -1,3 +1,4 @@
+import { DEMO_READ_ONLY_APPS } from '../lib/demo';
 import {
   ApiRequestError,
   type Analytics,
@@ -5,6 +6,8 @@ import {
   type Cost,
   type Currency,
   type DocumentAnalysis,
+  type EvalPreview,
+  type FileReport,
   type KnowledgeBaseConfig,
   type ModelPrice,
   type Project,
@@ -14,6 +17,7 @@ import {
   type SpanStatus,
   type SyncReport,
   type SyncStatus,
+  type TimingMode,
   type TraceDetail,
   type TraceFilters,
   type TraceList,
@@ -22,7 +26,25 @@ import {
   type UploadReport,
 } from '../api';
 import { t } from '../lib/i18n';
-import aiRadarRaw from './aiRadarData.json';
+import {
+  DEMO_MODEL,
+  EvalPreviewError,
+  applyEvidence,
+  buildEvalPreview,
+  classifyRecords,
+  isAgentRecord,
+  linkAgentTraces,
+  normalizeAgentRecord,
+  opsRecords,
+  orderRecords,
+  sampleImportRecords,
+  validateEvalInput,
+  type AgentRecord,
+} from './agentDemo';
+
+/**
+ * 静态 Demo 的内存 API。全部数据为内置合成样例：不请求真实接口、不读取访客文件、刷新即重置。
+ */
 
 type Query = Record<string, string | number | boolean | undefined | null>;
 
@@ -44,6 +66,9 @@ interface ProjectRecord {
 
 interface StoredTrace extends TraceDetail {
   projectId: string;
+  /** 由合成 Agent 记录归一化而来：参与委派归属解析，并保留原文用于幂等判断。 */
+  seeded?: boolean;
+  rawJson?: string;
 }
 
 interface DemoState {
@@ -219,17 +244,44 @@ function createInitialState(): DemoState {
     { model: 'qwen-max', inputPerMillion: 0.35, outputPerMillion: 1.4, updatedAt: now - 5 * DAY },
     { model: 'gpt-4o-mini', inputPerMillion: 0.15, outputPerMillion: 0.6, updatedAt: now - 5 * DAY },
     { model: 'deepseek-chat', inputPerMillion: 0.27, outputPerMillion: 1.1, updatedAt: now - 4 * DAY },
+    // 合成单价：每百万输入 2、输出 4，订单样例 150/35 Token 对应 0.00044。
+    { model: DEMO_MODEL, inputPerMillion: 2, outputPerMillion: 4, updatedAt: now - 4 * DAY },
   ];
-
-  const aiRadar = JSON.parse(JSON.stringify(aiRadarRaw)) as {
-    project: Omit<ProjectRecord, 'uploads'>;
-    traces: StoredTrace[];
-  };
 
   const projects: ProjectRecord[] = [
     {
-      ...aiRadar.project,
-      uploads: [],
+      id: 'app-orders',
+      kbId: null,
+      name: 'orders',
+      description: 'Synthetic order-support agent: orders → warehouse → shipping. Includes a failed tool with a final answer, a retry, a guardrail rejection and timing edge cases.',
+      tags: ['Agent', 'Synthetic'],
+      status: 'ready',
+      config: null,
+      defaultModel: null,
+      lastSyncedAt: null,
+      createdAt: now - 9 * DAY,
+      updatedAt: now - 2 * HOUR,
+      documents: makeDocAnalysis([], [], now),
+      uploads: [
+        { id: 'up-orders-1', projectId: 'app-orders', createdAt: now - 2 * HOUR, fileCount: 2, created: 3, updated: 0, unchanged: 3, failed: 0, files: [] },
+      ],
+    },
+    {
+      id: 'app-classify',
+      kbId: null,
+      name: 'classify',
+      description: 'Synthetic text classifier: plan and final only. No retrieval, tools or token usage — and it reuses a runId from the orders app.',
+      tags: ['Agent', 'Synthetic'],
+      status: 'ready',
+      config: null,
+      defaultModel: null,
+      lastSyncedAt: null,
+      createdAt: now - 6 * DAY,
+      updatedAt: now - 5 * HOUR,
+      documents: makeDocAnalysis([], [], now),
+      uploads: [
+        { id: 'up-classify-1', projectId: 'app-classify', createdAt: now - 4 * HOUR, fileCount: 1, created: 3, updated: 0, unchanged: 0, failed: 0, files: [] },
+      ],
     },
     {
       id: 'kb-product-docs',
@@ -346,7 +398,7 @@ function createInitialState(): DemoState {
     },
   ];
 
-  const traces: StoredTrace[] = [...aiRadar.traces];
+  const traces: StoredTrace[] = [];
 
   const ragQueries = [
     { q: '如何在 Docker Compose 里持久化 SQLite 数据卷？', doc: 'deployment-docker-k8s.pdf', docId: 'doc-04', page: 8, answer: '在 `docker-compose.yml` 中将宿主机目录或命名卷挂载到容器的 `/data` 目录，并设置 `DATABASE_PATH=/data/observe.db`。', snippet: '使用命名卷 `observe-data:/data` 可在容器重建后保留 SQLite 数据库文件（含 WAL 文件）。建议同时配置 `BIND_HOST=127.0.0.1`。' },
@@ -1022,7 +1074,114 @@ function createInitialState(): DemoState {
     }
   }
 
+  // 合成 Agent 应用：订单客服（失败 → 修复两批）、运行边界样例、文本分类。
+  const seed = (projectId: string, records: AgentRecord[], mode: TimingMode) =>
+    traces.push(...records.map((r) => toStored(projectId, r, mode, toMillisOr(r.createdAt, now) + 4000)));
+  seed('app-orders', orderRecords(now - 26 * HOUR, false), 'interval');
+  seed('app-orders', orderRecords(now - 3 * HOUR, true, '-fixed'), 'interval');
+  seed('app-orders', opsRecords(now - 20 * HOUR), 'auto');
+  seed('app-classify', classifyRecords(now - 5 * HOUR), 'interval');
+  for (const id of ['app-orders', 'app-classify']) {
+    linkAgentTraces(traces.filter((tr) => tr.projectId === id && tr.seeded));
+  }
+
   return { currency: 'USD', prices, projects, traces, lastSyncAt: now - 25 * 60_000 };
+}
+
+function toMillisOr(v: unknown, fallback: number): number {
+  const ms = typeof v === 'number' ? v : typeof v === 'string' ? Date.parse(v) : NaN;
+  return Number.isFinite(ms) ? ms : fallback;
+}
+
+function toStored(projectId: string, record: AgentRecord, mode: TimingMode, importedAt: number): StoredTrace {
+  return { ...normalizeAgentRecord(record, mode, importedAt), projectId, seeded: true, rawJson: JSON.stringify(record) };
+}
+
+function relink(projectId: string): void {
+  linkAgentTraces(state.traces.filter((tr) => tr.projectId === projectId && tr.seeded));
+}
+
+/**
+ * 把合成 Agent 记录导入内存状态，语义与项目上传接口一致：
+ * 新记录 created；同原文同口径 unchanged；换口径或内容变化 updated；同 ID 跨来源拒绝覆盖。
+ * 只用于内置样例的「模拟导入」和测试里的合成向量，不接收访客文件。
+ */
+/** 内置合成 Agent 应用只读：任何会改动它们的操作都在这里拒绝。 */
+function assertWritable(projectId: string): void {
+  if (DEMO_READ_ONLY_APPS.has(projectId)) {
+    throw new ApiRequestError(t('demo.readOnly.rejected'), 403, 40301);
+  }
+}
+
+export function importSyntheticRecords(
+  projectId: string,
+  records: unknown[],
+  mode: TimingMode = 'auto',
+  fileName = 'synthetic-sample.jsonl',
+): UploadReport {
+  const proj = mustProject(projectId);
+  assertWritable(projectId);
+  const file: FileReport = { fileName, status: 'ok', traces: [] };
+  const recordErrors: string[] = [];
+  records.forEach((record, index) => {
+    if (!isAgentRecord(record)) {
+      recordErrors.push(`#${index + 1}: ${t('demo.upload.notAgent')}`);
+      return;
+    }
+    const traceId = String(record.runId);
+    const rawJson = JSON.stringify(record);
+    const existing = state.traces.find((tr) => tr.projectId === projectId && tr.traceId === traceId);
+    if (existing && existing.source !== 'elpis-agent') {
+      recordErrors.push(`#${index + 1}: ${t('demo.upload.sourceConflict', { id: traceId })}`);
+      return;
+    }
+    let stored: StoredTrace;
+    try {
+      stored = toStored(projectId, record, mode, Date.now());
+    } catch (e) {
+      recordErrors.push(`#${index + 1}: ${e instanceof Error ? e.message : String(e)}`);
+      return;
+    }
+    let result: 'created' | 'updated' | 'unchanged' = 'created';
+    if (existing) {
+      result = existing.rawJson === rawJson && existing.timingMode === mode ? 'unchanged' : 'updated';
+      if (result === 'updated') state.traces[state.traces.indexOf(existing)] = stored;
+    } else {
+      state.traces.push(stored);
+    }
+    file.traces.push({ traceId, source: 'elpis-agent', name: stored.name, result });
+  });
+  if (recordErrors.length) {
+    file.recordErrors = recordErrors;
+    file.status = file.traces.length ? 'partial' : 'failed';
+    if (!file.traces.length) file.error = recordErrors[0];
+  }
+  relink(projectId);
+  const count = (r: string) => file.traces.filter((tr) => tr.result === r).length;
+  const report: UploadReport = {
+    id: `up-sim-${Date.now().toString(36)}-${proj.uploads.length}`,
+    projectId,
+    createdAt: Date.now(),
+    fileCount: 1,
+    created: count('created'),
+    updated: count('updated'),
+    unchanged: count('unchanged'),
+    failed: file.status === 'ok' ? 0 : 1,
+    files: [file],
+  };
+  proj.uploads.unshift(report);
+  proj.updatedAt = Date.now();
+  return report;
+}
+
+/** Demo 上传页的「模拟导入」：一份内置合成样例，加一个故意写坏的文件，演示逐文件报告。 */
+export function simulateSampleImport(projectId: string, mode: TimingMode = 'auto'): UploadReport {
+  const report = importSyntheticRecords(projectId, sampleImportRecords(Date.now() - 20 * 60_000), mode);
+  const broken: FileReport = { fileName: 'synthetic-malformed.json', status: 'failed', error: t('demo.upload.malformed'), traces: [] };
+  report.files.push(broken);
+  report.fileCount = 2;
+  report.failed += 1;
+  return report;
 }
 
 let state: DemoState = createInitialState();
@@ -1048,8 +1207,8 @@ function hydrateTrace(trace: StoredTrace, defaultModel: string | null): TraceDet
   const cost = spanCosts.length
     ? sumCosts(spanCosts)
     : makeCost(trace.inputTokens, trace.outputTokens, trace.models[0] ?? null, defaultModel, pm);
-  const { projectId: _pid, ...rest } = trace;
-  return { ...rest, currency: state.currency, defaultModel, cost, spans };
+  const { projectId: _pid, seeded: _seeded, rawJson: _raw, ...rest } = trace;
+  return applyEvidence({ ...rest, currency: state.currency, defaultModel, cost, spans });
 }
 
 function toSummary(detail: TraceDetail): TraceSummary {
@@ -1114,23 +1273,41 @@ function computeStats(proj: ProjectRecord): ProjectStats {
 
 function hydrateProject(proj: ProjectRecord): Project {
   const { documents: _d, uploads: _u, ...rest } = proj;
-  return { ...rest, stats: computeStats(proj) };
+  const stats = computeStats(proj);
+  const has = (source: string) => state.traces.some((tr) => tr.projectId === proj.id && tr.source === source);
+  return {
+    ...rest,
+    stats,
+    hasAgent: has('elpis-agent'),
+    // 真实 RAG 来源、知识库绑定、文档或同步记录；不因为缺 kbId 就断言「纯 Agent」。
+    hasRag: !!proj.kbId || !!proj.lastSyncedAt || proj.documents.summary.totalDocuments > 0 || has('elpis-rag'),
+  };
 }
 
 function mustProject(id: string): ProjectRecord {
   const found = state.projects.find((p) => p.id === id);
-  if (!found) throw new ApiRequestError(`Project not found: ${id}`, 404);
+  if (!found) throw new ApiRequestError(`Project not found: ${id}`, 404, 40401);
   return found;
 }
 
-function computeAnalytics(proj: ProjectRecord, from?: number, to?: number): Analytics {
+interface AnalyticsScope {
+  from?: number;
+  to?: number;
+  source?: string;
+  name?: string;
+}
+
+function computeAnalytics(proj: ProjectRecord, scope: AnalyticsScope = {}): Analytics {
+  const { from, to, source, name } = scope;
   const allRoots = state.traces.filter((t) => t.projectId === proj.id && !t.parentTraceId);
   const allTimes = allRoots.map((t) => t.startedAt).filter((v): v is number => v !== null);
   const dataFrom = allTimes.length ? Math.min(...allTimes) : null;
   const dataTo = allTimes.length ? Math.max(...allTimes) : null;
 
+  // 与列表接口相同的范围：根起始时间、来源、根名称。
   const filtered = allRoots
     .filter((t) => (from == null || (t.startedAt ?? 0) >= from) && (to == null || (t.startedAt ?? 0) <= to))
+    .filter((t) => (!source || t.source === source) && (!name || t.name === name))
     .map((t) => hydrateTrace(t, proj.defaultModel));
 
   const effFrom = from ?? dataFrom ?? Date.now() - 7 * DAY;
@@ -1260,7 +1437,10 @@ function computeAnalytics(proj: ProjectRecord, from?: number, to?: number): Anal
       }
     }
 
-    const retSpan = tr.spans.find((s) => s.category === 'rerank') ?? tr.spans.find((s) => s.category === 'retrieval');
+    // 召回指标只用 RAG 数据。
+    const retSpan = tr.source === 'elpis-rag'
+      ? (tr.spans.find((s) => s.category === 'rerank') ?? tr.spans.find((s) => s.category === 'retrieval'))
+      : undefined;
     if (retSpan) {
       const hits = extractSpanHits(retSpan);
       hitCounts.push(hits.length);
@@ -1316,6 +1496,7 @@ function computeAnalytics(proj: ProjectRecord, from?: number, to?: number): Anal
     summary: {
       totalRequests,
       successCount,
+      outputCount: filtered.filter((t) => t.source === 'elpis-agent' && t.output !== null && t.output !== undefined).length,
       errorCount,
       incompleteCount,
       blockedCount,
@@ -1335,6 +1516,14 @@ function computeAnalytics(proj: ProjectRecord, from?: number, to?: number): Anal
       avgCostPerRequest: { amount: avgCostAmt, pricedRequests: pricedReqs.length },
       tracesWithStepErrors: filtered.filter((t) => t.errorCount > 0).length,
       stepErrorCount: filtered.reduce((s, t) => s + t.errorCount, 0),
+      latencySamples: durations.length,
+      // 请求状态与步骤执行结果分开统计；两种比率的分母都是根请求数。
+      executionErrorRequests: filtered.filter((t) => (t.executionErrors ?? 0) > 0).length,
+      executionErrors: filtered.reduce((s, t) => s + (t.executionErrors ?? 0), 0),
+      executionErrorRate: totalRequests ? filtered.filter((t) => (t.executionErrors ?? 0) > 0).length / totalRequests : null,
+      blockedSteps: filtered.reduce((s, t) => s + (t.blockedSteps ?? 0), 0),
+      retries: filtered.reduce((s, t) => s + (t.retries ?? 0), 0),
+      usageStatus: totTok.length === 0 ? 'unknown' : totTok.length < totalRequests ? 'partial' : 'complete',
     },
     series,
     models: [...modelAgg.values()].map(({ reqSet, ...m }) => ({ ...m, requests: reqSet.size })).sort((a, b) => b.totalTokens - a.totalTokens),
@@ -1395,6 +1584,49 @@ function computeAnalytics(proj: ProjectRecord, from?: number, to?: number): Anal
   };
 }
 
+function strParam(q: Query | undefined, key: string): string | undefined {
+  const v = q?.[key];
+  return typeof v === 'string' && v ? v : undefined;
+}
+
+/** Eval 预览：只计算、不留存、不联网。仅 Agent 根运行可用。 */
+function evalPreview(proj: ProjectRecord, traceId: string, body: unknown): EvalPreview {
+  const find = (id: string) => state.traces.find((tr) => tr.projectId === proj.id && tr.traceId === id);
+  const stored = find(traceId);
+  if (!stored) throw new ApiRequestError(`Trace not found: ${traceId}`, 404, 40401);
+  if (stored.source !== 'elpis-agent' || stored.parentTraceId) {
+    throw new ApiRequestError(t('eval.ineligibleTitle'), 400, 40001);
+  }
+  try {
+    const input = validateEvalInput(body, traceId);
+    return buildEvalPreview(
+      proj.id,
+      hydrateTrace(stored, proj.defaultModel),
+      input,
+      (id) => {
+        const child = find(id);
+        return child && child.source === 'elpis-agent' ? hydrateTrace(child, proj.defaultModel) : undefined;
+      },
+      {
+        outputOmitted: t('eval.warn.outputOmitted'),
+        stepsOmitted: (reason) => t('eval.warn.stepsOmitted', { reason }),
+        reasons: {
+          unknownError: t('eval.warn.unknownError'),
+          badName: t('eval.warn.badName'),
+          missingChild: t('eval.warn.missingChild'),
+          conflict: t('eval.warn.conflict'),
+          noSteps: t('eval.warn.noSteps'),
+          tooMany: t('eval.warn.tooMany'),
+          tooDeep: t('eval.warn.tooDeep'),
+        },
+      },
+    );
+  } catch (e) {
+    if (e instanceof EvalPreviewError) throw new ApiRequestError(e.message, 400, 40001);
+    throw e;
+  }
+}
+
 function numParam(q: Query | undefined, key: string): number | undefined {
   const v = q?.[key];
   if (v === undefined || v === null || v === '') return undefined;
@@ -1416,7 +1648,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
         if (!name) throw new ApiRequestError('Project name is required', 400);
         const now = Date.now();
         const rec: ProjectRecord = {
-          id: `kb-demo-${Math.random().toString(36).slice(2, 8)}`,
+          id: `app-demo-${Math.random().toString(36).slice(2, 8)}`,
           kbId: input.kbId?.trim() || null,
           name,
           description: input.description?.trim() ?? '',
@@ -1441,6 +1673,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
       const proj = mustProject(id);
       if (m === 'GET') return hydrateProject(proj) as T;
       if (m === 'PATCH') {
+        assertWritable(id);
         const patch = (body ?? {}) as { name?: string; kbId?: string | null; description?: string; defaultModel?: string | null };
         if (patch.name !== undefined) proj.name = patch.name;
         if (patch.kbId !== undefined) proj.kbId = patch.kbId;
@@ -1451,6 +1684,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
         return plain as T;
       }
       if (m === 'DELETE') {
+        assertWritable(id);
         state.projects = state.projects.filter((p) => p.id !== id);
         state.traces = state.traces.filter((t) => t.projectId !== id);
         return { deleted: true } as T;
@@ -1461,6 +1695,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
     const proj = mustProject(id);
 
     if (sub === 'purge' && m === 'POST') {
+      assertWritable(id);
       const input = (body ?? {}) as { before?: number; all?: true };
       const beforeCount = state.traces.length;
       state.traces = state.traces.filter((t) => {
@@ -1469,20 +1704,27 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
         if (input.before !== undefined) return (t.startedAt ?? Infinity) >= input.before;
         return true;
       });
+      relink(id);
       return { deleted: beforeCount - state.traces.length } as T;
     }
 
     if (sub === 'documents' && m === 'GET') return proj.documents as T;
 
     if (sub === 'analytics' && m === 'GET') {
-      return computeAnalytics(proj, numParam(query, 'from'), numParam(query, 'to')) as T;
+      return computeAnalytics(proj, {
+        from: numParam(query, 'from'),
+        to: numParam(query, 'to'),
+        source: strParam(query, 'source'),
+        name: strParam(query, 'name'),
+      }) as T;
     }
 
     if (sub === 'filters' && m === 'GET') {
       const list = state.traces.filter((t) => t.projectId === id);
       const times = list.map((t) => t.startedAt).filter((v): v is number => v !== null);
       const filters: TraceFilters = {
-        names: [...new Set(list.map((t) => t.name))].sort(),
+        // 只推荐根请求的名称：只存在于子链的名称不是统计筛选项。
+        names: [...new Set(list.filter((t) => !t.parentTraceId).map((t) => t.name))].sort(),
         sources: [...new Set(list.map((t) => t.source))].sort(),
         models: [...new Set(list.flatMap((t) => t.models))].sort(),
         firstTraceAt: times.length ? Math.min(...times) : null,
@@ -1507,6 +1749,8 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
       if (segs.length === 3 && m === 'GET') {
         const includeChildren = query?.includeChildren === true || query?.includeChildren === 'true';
         const hasError = query?.hasError === true || query?.hasError === 'true';
+        const hasExecutionError = query?.hasExecutionError === true || query?.hasExecutionError === 'true';
+        const hasOutput = query?.hasOutput === true || query?.hasOutput === 'true';
         const qStr = typeof query?.q === 'string' ? query.q.trim().toLowerCase() : '';
         const status = typeof query?.status === 'string' ? query.status : '';
         const source = typeof query?.source === 'string' ? query.source : '';
@@ -1522,6 +1766,10 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
         let list = state.traces.filter((t) => t.projectId === id);
         if (!includeChildren) list = list.filter((t) => !t.parentTraceId);
         if (hasError) list = list.filter((t) => t.errorCount > 0 || t.status === 'error');
+        // 与「有最终输出」卡片同口径：Agent 运行且记录了 output（含空串、含 blocked）
+        if (hasOutput) list = list.filter((t) => t.source === 'elpis-agent' && t.output !== null && t.output !== undefined);
+        // 精确口径：只看实际执行抛错的步骤数，与「含执行错误的请求」卡片一致
+        if (hasExecutionError) list = list.filter((t) => (hydrateTrace(t, proj.defaultModel).executionErrors ?? 0) > 0);
         if (status) list = list.filter((t) => t.status === status);
         if (source) list = list.filter((t) => t.source === source);
         if (name) list = list.filter((t) => t.name === name);
@@ -1547,13 +1795,18 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
         const traceId = segs[3]!;
         if (m === 'GET') {
           const found = state.traces.find((t) => t.projectId === id && t.traceId === traceId);
-          if (!found) throw new ApiRequestError(`Trace not found: ${traceId}`, 404);
+          if (!found) throw new ApiRequestError(`Trace not found: ${traceId}`, 404, 40401);
           return hydrateTrace(found, proj.defaultModel) as T;
         }
         if (m === 'DELETE') {
+          assertWritable(id);
           state.traces = state.traces.filter((t) => !(t.projectId === id && t.traceId === traceId));
+          relink(id);
           return { deleted: true } as T;
         }
+      }
+      if (segs.length === 5 && segs[4] === 'eval-preview' && m === 'POST') {
+        return evalPreview(proj, segs[3]!, body) as T;
       }
     }
   }
@@ -1603,7 +1856,7 @@ export async function mockRequest<T>(method: string, path: string, body?: unknow
       .map((id) => state.projects.find((p) => p.id === id))
       .filter((p): p is ProjectRecord => !!p)
       .map((p) => {
-        const an = computeAnalytics(p, from, to);
+        const an = computeAnalytics(p, { from, to });
         return {
           id: p.id,
           kbId: p.kbId,

@@ -9,6 +9,7 @@ import RangePicker from '../components/RangePicker.vue';
 import { compareLatencyChart, compareQualityChart } from '../lib/analyticsCharts';
 import { formatCompact, formatDuration, formatNumber, formatPercent } from '../lib/format';
 import { t } from '../lib/i18n';
+import { capabilitiesOf } from '../lib/project';
 import { rangeFromQuery, resolveRange } from '../lib/range';
 
 const route = useRoute();
@@ -57,7 +58,8 @@ function toggleKb(id: string): void {
 
 onMounted(async () => {
   try {
-    allKbs.value = await api.projects.list();
+    // 对比是 RAG 功能：只列出有 RAG 数据的应用。
+    allKbs.value = (await api.projects.list()).filter((p) => capabilitiesOf(p).hasRag);
     selectedIds.value = parseInitialIds(allKbs.value);
     await loadCompare();
   } catch (e) {
@@ -109,7 +111,7 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
           <BrandMark class="brand-glow" />
           <span class="sep" aria-hidden="true" />
           <nav class="crumbs" aria-label="Breadcrumb">
-            <RouterLink to="/kbs" class="crumb-link">{{ t('nav.allKbs') }}</RouterLink>
+            <RouterLink :to="{ name: 'projects' }" class="crumb-link">{{ t('nav.allApps') }}</RouterLink>
             <span class="crumb-sep" aria-hidden="true">/</span>
             <span class="crumb-current" aria-current="page">{{ t('compare.title') }}</span>
           </nav>
@@ -177,7 +179,7 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
                 <tr>
                   <th>Parameter</th>
                   <th v-for="item in items" :key="item.id">
-                    <RouterLink :to="`/kb/${item.id}/overview`">{{ item.name }}</RouterLink>
+                    <RouterLink :to="{ name: 'overview', params: { projectId: item.id } }">{{ item.name }}</RouterLink>
                   </th>
                 </tr>
               </thead>
@@ -211,7 +213,7 @@ const fmtScore = (v: number | null) => (v === null ? '—' : v.toFixed(3));
               </thead>
               <tbody>
                 <tr v-for="item in items" :key="item.id">
-                  <td><RouterLink :to="`/kb/${item.id}/overview`">{{ item.name }}</RouterLink></td>
+                  <td><RouterLink :to="{ name: 'overview', params: { projectId: item.id } }">{{ item.name }}</RouterLink></td>
                   <td class="right num">{{ formatNumber(item.metrics.totalRequests) }}</td>
                   <td class="right num muted">{{ item.metrics.chatCount }} / {{ item.metrics.retrievalCount }}</td>
                   <td class="right num">{{ formatDuration(item.metrics.avgLatencyMs) }}</td>

@@ -144,7 +144,7 @@ describe('SpanTree', () => {
     expect(w.find('[data-span-id="s1"]').text()).toContain('→ parse_resume');
     expect(w.find('[data-span-id="s3"]').find('.col-dur').text()).toBe('2.00 s');
     expect(w.find('[data-span-id="s4"]').find('.col-dur').text()).toBe('Running');
-    expect(w.text()).toContain('inferred');
+    expect(w.text()).toContain('estimated');
   });
 
   it('positions waterfall bars relative to the trace', () => {

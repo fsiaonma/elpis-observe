@@ -79,7 +79,25 @@ export function costLabel(cost: Cost | null | undefined, currency: Currency): st
   return cost.status === 'partial' ? `≥ ${text}` : text;
 }
 
-export function costHint(cost: Cost | null | undefined): string {
+/** 计价所需的用量：只有总数、没有输入/输出拆分时无法按单价计算。 */
+export interface UsageSplit {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  totalTokens?: number | null;
+}
+
+/**
+ * 成本算不出来（或只算出一部分）是不是因为用量缺少输入/输出拆分。
+ * 这种情况和「没配单价」不同：配了价也算不了，不能引导用户去设置里配价。
+ */
+export function missingSplit(cost: Cost | null | undefined, usage: UsageSplit | null | undefined): boolean {
+  if (!cost || !usage || (cost.status !== 'unknown' && cost.status !== 'partial')) {
+    return false;
+  }
+  return (usage.totalTokens ?? 0) > 0 && (usage.inputTokens == null || usage.outputTokens == null);
+}
+
+export function costHint(cost: Cost | null | undefined, usage?: UsageSplit | null): string {
   if (!cost) {
     return '';
   }
@@ -87,9 +105,11 @@ export function costHint(cost: Cost | null | undefined): string {
     case 'no_usage':
       return t('cost.hint.noUsage');
     case 'unknown':
-      return t('cost.hint.unknown');
+      return missingSplit(cost, usage) ? t('cost.hint.noSplit') : t('cost.hint.unknown');
     case 'partial':
-      return t('cost.hint.partial', { tokens: formatNumber(cost.unpricedTokens) });
+      return missingSplit(cost, usage)
+        ? t('cost.hint.partialNoSplit', { tokens: formatNumber(cost.unpricedTokens) })
+        : t('cost.hint.partial', { tokens: formatNumber(cost.unpricedTokens) });
     default:
       return cost.assumedModel ? t('cost.hint.assumed') : t('cost.hint.configured');
   }

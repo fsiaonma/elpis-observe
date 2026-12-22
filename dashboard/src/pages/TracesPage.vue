@@ -5,8 +5,10 @@ import { api, type TraceFilters, type TraceList } from '../api';
 import CostText from '../components/CostText.vue';
 import RangePicker from '../components/RangePicker.vue';
 import StatusBadge from '../components/StatusBadge.vue';
+import { outputEvidence, outputLabel, outputTone, usageLabel } from '../lib/evidence';
 import { SOURCE_LABEL, formatDateTime, formatDuration, formatNumber } from '../lib/format';
 import { t } from '../lib/i18n';
+import { encodeListQuery, projectRoute, traceRoute } from '../lib/links';
 import { useProject } from '../lib/project';
 import { rangeFromQuery, resolveRange } from '../lib/range';
 import { useAsync } from '../lib/useAsync';
@@ -27,6 +29,8 @@ const state = computed(() => ({
   name: q('name'),
   model: q('model'),
   hasError: q('hasError') === 'true',
+  hasExecutionError: q('hasExecutionError') === 'true',
+  hasOutput: q('hasOutput') === 'true',
   includeChildren: q('includeChildren') === 'true',
   sort: (['startedAt', 'durationMs', 'totalTokens'].includes(q('sort')) ? q('sort') : 'startedAt') as SortKey,
   order: q('order') === 'asc' ? 'asc' : 'desc',
@@ -44,6 +48,8 @@ function patch(next: Record<string, string | number | boolean | undefined>, rese
 }
 
 const filters = ref<TraceFilters | null>(null);
+/** 相对时间只在筛选变化时换算一次；请求和带去详情的回链用的是同一个绝对范围。 */
+const resolved = computed(() => resolveRange(state.value.range));
 const { data, loading, error, run } = useAsync<TraceList>(() => {
   const s = state.value;
   return api.traces.list(projectId.value, {
@@ -53,12 +59,14 @@ const { data, loading, error, run } = useAsync<TraceList>(() => {
     name: s.name,
     model: s.model,
     hasError: s.hasError || undefined,
+    hasExecutionError: s.hasExecutionError || undefined,
+    hasOutput: s.hasOutput || undefined,
     includeChildren: s.includeChildren || undefined,
     sort: s.sort,
     order: s.order,
     page: s.page,
     pageSize: s.pageSize,
-    ...resolveRange(s.range),
+    ...resolved.value,
   });
 });
 
@@ -97,16 +105,30 @@ const arrow = (key: SortKey) => (state.value.sort === key ? (state.value.order =
 const totalPages = computed(() => (data.value ? Math.max(1, Math.ceil(data.value.total / data.value.pageSize)) : 1));
 const hasFilters = computed(() => {
   const s = state.value;
-  return !!(s.q || s.status || s.source || s.name || s.model || s.hasError || s.includeChildren || s.range.preset !== 'all');
+  return !!(s.q || s.status || s.source || s.name || s.model || s.hasError || s.hasExecutionError || s.hasOutput || s.includeChildren || s.range.preset !== 'all');
 });
 function clearFilters(): void {
   search.value = '';
   void router.replace({ query: {} });
 }
 
+/** 详情链接带上当前列表的筛选条件，从详情返回时能回到同一个列表。 */
+const listQuery = computed(() => {
+  const { from, to } = resolved.value;
+  const preset = state.value.range.preset;
+  const pinned: Record<string, string> = preset !== 'all' && preset !== 'custom' && from !== undefined && to !== undefined
+    ? { range: 'custom', from: String(from), to: String(to) }
+    : {};
+  return encodeListQuery({ ...route.query, ...pinned });
+});
+const detailRoute = (traceId: string) => traceRoute(projectId.value, traceId, { list: listQuery.value });
+
 function open(traceId: string): void {
-  void router.push(`/kb/${projectId.value}/traces/${encodeURIComponent(traceId)}`);
+  void router.push(detailRoute(traceId));
 }
+
+const ariaSort = (key: SortKey) =>
+  state.value.sort === key ? (state.value.order === 'desc' ? 'descending' : 'ascending') : 'none';
 </script>
 
 <template>
@@ -141,11 +163,17 @@ function open(traceId: string): void {
           <option value="">{{ t('traces.filter.allSources') }}</option>
           <option v-for="s in filters?.sources ?? []" :key="s" :value="s">{{ SOURCE_LABEL[s] ?? s }}</option>
         </select>
-        <label class="check"><input type="checkbox" :checked="state.hasError" @change="patch({ hasError: ($event.target as HTMLInputElement).checked })" />{{ t('traces.filter.hasError') }}</label>
+        <label class="check"><input type="checkbox" data-filter="hasError" :checked="state.hasError" @change="patch({ hasError: ($event.target as HTMLInputElement).checked })" />{{ t('traces.filter.hasError') }}</label>
+        <label class="check" :title="t('traces.filter.hasOutputTitle')"><input type="checkbox" data-filter="hasOutput" :checked="state.hasOutput" @change="patch({ hasOutput: ($event.target as HTMLInputElement).checked })" />{{ t('traces.filter.hasOutput') }}</label>
+        <label class="check" :title="t('traces.filter.hasExecutionErrorTitle')"><input type="checkbox" data-filter="hasExecutionError" :checked="state.hasExecutionError" @change="patch({ hasExecutionError: ($event.target as HTMLInputElement).checked })" />{{ t('traces.filter.hasExecutionError') }}</label>
+        <label class="check" :title="t('traces.filter.includeChildrenTitle')"><input type="checkbox" data-filter="includeChildren" :checked="state.includeChildren" @change="patch({ includeChildren: ($event.target as HTMLInputElement).checked })" />{{ t('traces.filter.includeChildren') }}</label>
         <button v-if="hasFilters" type="button" class="btn ghost sm" @click="clearFilters">{{ t('common.clearFilters') }}</button>
       </div>
 
-      <div v-if="error" class="alert" style="margin: 12px">{{ error }}</div>
+      <div v-if="error" class="alert" role="alert" style="margin: 12px">
+        <span>{{ error }}</span>
+        <button type="button" class="btn sm" style="margin-left: 10px" @click="run">{{ t('common.retry') }}</button>
+      </div>
 
       <div class="table-wrap" :class="{ stale: loading && data }">
         <table class="table">
@@ -153,12 +181,13 @@ function open(traceId: string): void {
             <tr>
               <th>{{ t('traces.col.status') }}</th>
               <th>{{ t('traces.col.trace') }}</th>
+              <th>{{ t('traces.col.evidence') }}</th>
               <th>{{ t('traces.col.input') }}</th>
               <th>{{ t('traces.col.model') }}</th>
-              <th class="right sortable" @click="sortBy('durationMs')">{{ t('traces.col.duration') }} {{ arrow('durationMs') }}</th>
-              <th class="right sortable" @click="sortBy('totalTokens')">{{ t('traces.col.tokens') }} {{ arrow('totalTokens') }}</th>
+              <th class="right sortable" tabindex="0" :aria-sort="ariaSort('durationMs')" @click="sortBy('durationMs')" @keydown.enter="sortBy('durationMs')">{{ t('traces.col.duration') }} {{ arrow('durationMs') }}</th>
+              <th class="right sortable" tabindex="0" :aria-sort="ariaSort('totalTokens')" @click="sortBy('totalTokens')" @keydown.enter="sortBy('totalTokens')">{{ t('traces.col.tokens') }} {{ arrow('totalTokens') }}</th>
               <th class="right">{{ t('traces.col.cost') }}</th>
-              <th class="sortable" @click="sortBy('startedAt')">{{ t('traces.col.startedAt') }} {{ arrow('startedAt') }}</th>
+              <th class="sortable" tabindex="0" :aria-sort="ariaSort('startedAt')" @click="sortBy('startedAt')" @keydown.enter="sortBy('startedAt')">{{ t('traces.col.startedAt') }} {{ arrow('startedAt') }}</th>
             </tr>
           </thead>
           <tbody v-if="data?.items.length">
@@ -166,15 +195,26 @@ function open(traceId: string): void {
               <td>
                 <div class="row" style="gap: 6px">
                   <StatusBadge :status="row.status" />
-                  <span v-if="row.errorCount && row.status !== 'error'" class="badge err" :title="t('traces.failedStepsTitle', { count: row.errorCount })">{{ t('traces.failedStepsBadge', { count: row.errorCount }) }}</span>
+                  <span v-if="row.executionErrors === undefined && row.errorCount && row.status !== 'error'" class="badge err" :title="t('traces.failedStepsTitle', { count: row.errorCount })">{{ t('traces.failedStepsBadge', { count: row.errorCount }) }}</span>
                 </div>
               </td>
               <td>
                 <div class="name">
-                  <RouterLink :to="`/kb/${projectId}/traces/${encodeURIComponent(row.traceId)}`" @click.stop>{{ row.name }}</RouterLink>
+                  <RouterLink class="ellipsis name-link" :title="row.name" :to="detailRoute(row.traceId)" @click.stop>{{ row.name }}</RouterLink>
                   <span v-if="row.parentTraceId" class="tag" :title="t('traces.childTagTitle')">{{ t('traces.childTag') }}</span>
                 </div>
                 <div class="mono id muted" :title="row.traceId">{{ row.traceId }}</div>
+              </td>
+              <td>
+                <!-- 输出证据与步骤执行结果分开展示：有输出不代表任务通过 -->
+                <div v-if="outputEvidence(row)" class="evidence">
+                  <span class="badge" data-evidence="output" :class="outputTone(outputEvidence(row)!)" :title="t('evidence.output.hint')">{{ outputLabel(outputEvidence(row)!) }}</span>
+                  <span v-if="row.executionErrors" class="badge err" data-evidence="failed" :title="t('evidence.exec.failedHint')">{{ t('evidence.count.failed', { count: row.executionErrors }) }}</span>
+                  <span v-if="row.blockedSteps" class="badge warn" data-evidence="blocked" :title="t('evidence.exec.rejectedHint')">{{ t('evidence.count.blocked', { count: row.blockedSteps }) }}</span>
+                  <span v-if="row.retries" class="badge info" data-evidence="retries" :title="t('evidence.retryHint')">{{ t('evidence.count.retries', { count: row.retries }) }}</span>
+                  <span v-if="row.coverage && row.coverage !== 'complete'" class="badge warn" data-evidence="coverage" :title="row.coverage === 'missing' ? t('evidence.coverage.missingHint') : t('evidence.coverage.conflictHint')">{{ row.coverage === 'missing' ? t('evidence.coverage.missing') : t('evidence.coverage.conflict') }}</span>
+                </div>
+                <span v-else class="muted">—</span>
               </td>
               <td class="input-cell"><div class="clamp" :title="row.inputPreview">{{ row.inputPreview || '—' }}</div></td>
               <td>
@@ -182,8 +222,11 @@ function open(traceId: string): void {
                 <span v-else class="muted" :title="t('span.noModelRecorded')">—</span>
               </td>
               <td class="right num">{{ formatDuration(row.durationMs) }}</td>
-              <td class="right num">{{ formatNumber(row.totalTokens) }}</td>
-              <td class="right"><CostText :cost="row.cost" :currency="data.currency" /></td>
+              <td class="right num">
+                <span v-if="row.totalTokens === null" class="muted" :title="t('cost.hint.noUsage')">{{ row.source === 'elpis-agent' ? t('common.unrecorded') : '—' }}</span>
+                <span v-else :title="row.usageStatus ? usageLabel(row.usageStatus) : undefined">{{ row.usageStatus === 'partial' ? '≥ ' : '' }}{{ formatNumber(row.totalTokens) }}</span>
+              </td>
+              <td class="right"><CostText :cost="row.cost" :currency="data.currency" :usage="row" /></td>
               <td class="num nowrap">{{ formatDateTime(row.startedAt) }}</td>
             </tr>
           </tbody>
@@ -199,7 +242,7 @@ function open(traceId: string): void {
           <template v-else>
             <div class="title">{{ t('traces.emptyTitle') }}</div>
             <div>{{ t('traces.emptyDesc') }}</div>
-            <RouterLink class="btn primary" :to="`/kb/${projectId}/upload`">{{ t('overview.upload') }}</RouterLink>
+            <RouterLink class="btn primary" :to="projectRoute(projectId, 'upload')">{{ t('overview.upload') }}</RouterLink>
           </template>
         </div>
       </div>
@@ -248,6 +291,34 @@ function open(traceId: string): void {
   gap: 6px;
   font-weight: 500;
 }
+.name-link {
+  max-width: 260px;
+}
+.evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 120px;
+}
+.table th.sortable:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* 窄屏（375px）：搜索独占一行，下拉两列均分，勾选项整块换行且保持可点按的高度 */
+@media (max-width: 760px) {
+  .search {
+    width: 100%;
+  }
+  .filters .select {
+    flex: 1 1 calc(50% - 4px);
+    min-width: 0;
+    max-width: 100%;
+  }
+  .check {
+    min-height: 32px;
+    padding-right: 6px;
+  }
+}
 .id {
   font-size: 11px;
   max-width: 250px;
@@ -256,8 +327,8 @@ function open(traceId: string): void {
   white-space: nowrap;
 }
 .input-cell {
-  width: 34%;
-  min-width: 200px;
+  width: 26%;
+  min-width: 180px;
 }
 .clamp {
   display: -webkit-box;

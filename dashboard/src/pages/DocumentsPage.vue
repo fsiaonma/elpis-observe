@@ -37,7 +37,7 @@ function statusTone(status: string): string {
         <h1>{{ t('docs.title') }}</h1>
         <div class="desc">{{ t('docs.desc') }}</div>
       </div>
-      <RouterLink class="btn" :to="`/kb/${projectId}/upload`">{{ t('nav.upload') }}</RouterLink>
+      <RouterLink class="btn" :to="{ name: 'upload', params: { projectId }, query: { mode: 'rag' } }">{{ t('nav.upload') }}</RouterLink>
     </div>
 
     <!-- 知识库配置快照 -->
@@ -77,7 +77,7 @@ function statusTone(status: string): string {
     <div v-if="empty" class="card empty gap-top">
       <div class="title">{{ t('docs.emptyTitle') }}</div>
       <div>{{ t('docs.emptyDesc') }}</div>
-      <RouterLink class="btn primary" :to="`/kb/${projectId}/upload`">{{ t('projects.sync') }}</RouterLink>
+      <RouterLink class="btn primary" :to="{ name: 'upload', params: { projectId }, query: { mode: 'rag' } }">{{ t('projects.sync') }}</RouterLink>
     </div>
 
     <template v-else>

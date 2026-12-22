@@ -1,21 +1,40 @@
-import { createRouter, createWebHashHistory, createWebHistory, type RouteRecordRaw } from 'vue-router';
+import {
+  createRouter,
+  createWebHashHistory,
+  createWebHistory,
+  type RouteLocationGeneric,
+  type RouteRecordRaw,
+} from 'vue-router';
 
 export const LAST_PROJECT_KEY = 'observe.lastProject';
 
+/** 旧链接（/kb/:id/*、/p/:id/*）原样转到 /projects/:id/*，保留查询参数与 hash。 */
+function legacyProjectRedirect(to: RouteLocationGeneric) {
+  const raw = to.params.rest;
+  const rest = (Array.isArray(raw) ? raw.join('/') : raw) || 'overview';
+  return {
+    path: `/projects/${encodeURIComponent(String(to.params.projectId))}/${rest}`,
+    query: to.query,
+    hash: to.hash,
+  };
+}
+
+const keepLocation = (path: string) => (to: RouteLocationGeneric) => ({ path, query: to.query, hash: to.hash });
+
 export const routes: RouteRecordRaw[] = [
-  {
-    path: '/',
-    redirect: '/kbs',
-  },
-  { path: '/kbs', name: 'kbs', component: () => import('./pages/ProjectsPage.vue') },
-  { path: '/projects', redirect: '/kbs' },
+  { path: '/', redirect: keepLocation('/projects') },
+  { path: '/projects', name: 'projects', component: () => import('./pages/ProjectsPage.vue') },
+  { path: '/kbs', redirect: keepLocation('/projects') },
   { path: '/compare', name: 'compare', component: () => import('./pages/ComparePage.vue') },
   {
-    path: '/kb/:projectId',
+    path: '/projects/:projectId',
     component: () => import('./components/ProjectLayout.vue'),
     props: true,
     children: [
-      { path: '', redirect: (to) => `/kb/${String(to.params.projectId)}/overview` },
+      {
+        path: '',
+        redirect: (to) => ({ name: 'overview', params: { projectId: to.params.projectId }, query: to.query, hash: to.hash }),
+      },
       { path: 'overview', name: 'overview', component: () => import('./pages/OverviewPage.vue') },
       { path: 'documents', name: 'documents', component: () => import('./pages/DocumentsPage.vue') },
       { path: 'traces', name: 'traces', component: () => import('./pages/TracesPage.vue') },
@@ -25,20 +44,20 @@ export const routes: RouteRecordRaw[] = [
         component: () => import('./pages/TraceDetailPage.vue'),
         props: true,
       },
+      {
+        path: 'traces/:traceId/eval',
+        name: 'eval',
+        component: () => import('./pages/EvalPage.vue'),
+        props: true,
+      },
       { path: 'analytics', name: 'analytics', component: () => import('./pages/AnalyticsPage.vue') },
       { path: 'upload', name: 'upload', component: () => import('./pages/UploadPage.vue') },
       { path: 'settings', name: 'settings', component: () => import('./pages/SettingsPage.vue') },
     ],
   },
-  // 兼容旧的 /p/:projectId/* 链接
-  {
-    path: '/p/:projectId/:rest(.*)*',
-    redirect: (to) => {
-      const rest = Array.isArray(to.params.rest) ? to.params.rest.join('/') : to.params.rest || 'overview';
-      return { path: `/kb/${String(to.params.projectId)}/${rest}`, query: to.query };
-    },
-  },
-  { path: '/:rest(.*)*', redirect: '/kbs' },
+  { path: '/kb/:projectId/:rest(.*)*', redirect: legacyProjectRedirect },
+  { path: '/p/:projectId/:rest(.*)*', redirect: legacyProjectRedirect },
+  { path: '/:rest(.*)*', redirect: '/projects' },
 ];
 
 const history =

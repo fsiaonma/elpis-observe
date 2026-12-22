@@ -23,7 +23,7 @@ describe('TracesPage', () => {
 
   it('renders rows from the API, with unknown cost and missing tokens shown as such', async () => {
     mockApi(routes);
-    const { wrapper } = await mountPage(TracesPage, '/p/p1/traces', '/p/:projectId/traces');
+    const { wrapper } = await mountPage(TracesPage, 'traces', '/projects/p1/traces');
     const rows = wrapper.findAll('tbody tr');
     expect(rows).toHaveLength(3);
 
@@ -48,7 +48,7 @@ describe('TracesPage', () => {
 
   it('sends filters, sorting and paging from the URL to the API', async () => {
     const calls = mockApi(routes);
-    await mountPage(TracesPage, '/p/p1/traces?status=error&model=qwen-plus&hasError=true&sort=durationMs&order=asc&page=2&q=年假', '/p/:projectId/traces');
+    await mountPage(TracesPage, 'traces', '/projects/p1/traces?status=error&model=qwen-plus&hasError=true&sort=durationMs&order=asc&page=2&q=年假');
     const query = calls.find((c) => c.path === '/api/projects/p1/traces')!.query;
     expect(Object.fromEntries(query)).toEqual({
       q: '年假', status: 'error', model: 'qwen-plus', hasError: 'true', sort: 'durationMs', order: 'asc', page: '2', pageSize: '25',
@@ -57,7 +57,7 @@ describe('TracesPage', () => {
 
   it('refetches when a filter changes and resets to the first page', async () => {
     const calls = mockApi(routes);
-    const { wrapper, router } = await mountPage(TracesPage, '/p/p1/traces?page=3', '/p/:projectId/traces');
+    const { wrapper, router } = await mountPage(TracesPage, 'traces', '/projects/p1/traces?page=3');
     await wrapper.find('select[aria-label="Status"]').setValue('error');
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ status: 'error' });
@@ -68,15 +68,15 @@ describe('TracesPage', () => {
 
   it('opens the trace when a row is clicked', async () => {
     mockApi(routes);
-    const { wrapper, router } = await mountPage(TracesPage, '/p/p1/traces', '/p/:projectId/traces');
+    const { wrapper, router } = await mountPage(TracesPage, 'traces', '/projects/p1/traces');
     await wrapper.findAll('tbody tr')[1]!.trigger('click');
     await flushPromises();
-    expect(router.currentRoute.value.path).toBe('/kb/p1/traces/rag-1');
+    expect(router.currentRoute.value.path).toBe('/projects/p1/traces/rag-1');
   });
 
   it('shows the API error instead of an empty table', async () => {
     mockApi({ ...routes, 'GET /api/projects/p1/traces': () => { throw new Error('数据库不可用'); } });
-    const { wrapper } = await mountPage(TracesPage, '/p/p1/traces', '/p/:projectId/traces');
+    const { wrapper } = await mountPage(TracesPage, 'traces', '/projects/p1/traces');
     expect(wrapper.find('.alert').text()).toContain('数据库不可用');
     expect(wrapper.findAll('tbody tr')).toHaveLength(0);
   });
@@ -96,7 +96,7 @@ describe('TraceDetailPage', () => {
     { traceId: 'rag-1', source: 'elpis-rag', name: 'chat', kind: 'chat', status: 'error', models: ['qwen-plus'] },
   );
   const routes = { 'GET /api/projects/p1/traces/rag-1': () => trace };
-  const open = (query = '') => mountPage(TraceDetailPage, `/p/p1/traces/rag-1${query}`, '/p/:projectId/traces/:traceId');
+  const open = (query = '') => mountPage(TraceDetailPage, 'trace', `/projects/p1/traces/rag-1${query}`);
 
   it('shows the trace summary and its execution tree', async () => {
     mockApi(routes);
@@ -155,7 +155,7 @@ describe('TraceDetailPage', () => {
     await wrapper.find('.btn.danger').trigger('click');
     await flushPromises();
     expect(calls.some((c) => c.method === 'DELETE')).toBe(true);
-    expect(router.currentRoute.value.path).toBe('/kb/p1/traces');
+    expect(router.currentRoute.value.path).toBe('/projects/p1/traces');
   });
 
   it('reports a missing trace', async () => {

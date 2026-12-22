@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { api, type Currency, type ModelPrice, type TraceFilters } from '../api';
+import { IS_MOCK, api, type Currency, type ModelPrice, type TraceFilters } from '../api';
 import LangSwitch from '../components/LangSwitch.vue';
 import { formatDateTime, formatNumber } from '../lib/format';
+import { isReadOnlyDemoApp } from '../lib/demo';
 import { t } from '../lib/i18n';
 import { useProject } from '../lib/project';
 import { LAST_PROJECT_KEY } from '../router';
@@ -32,8 +33,13 @@ const form = ref({
   description: project.value!.description,
   defaultModel: project.value!.defaultModel ?? '',
 });
+/** Demo 内置的合成应用：配置、清理、删除都锁定。真实部署恒为 false。 */
+const readOnly = computed(() => isReadOnlyDemoApp(projectId.value));
 const savingProject = ref(false);
 async function saveProject(): Promise<void> {
+  if (readOnly.value) {
+    return;
+  }
   savingProject.value = true;
   try {
     await api.projects.update(projectId.value, {
@@ -115,6 +121,9 @@ const retainDays = ref(90);
 const purging = ref(false);
 
 async function purgeOld(): Promise<void> {
+  if (readOnly.value) {
+    return;
+  }
   const days = Math.floor(Number(retainDays.value));
   if (!(days >= 1)) {
     notify('err', t('settings.retainInvalid'));
@@ -137,6 +146,9 @@ async function purgeOld(): Promise<void> {
 }
 
 async function purgeAll(): Promise<void> {
+  if (readOnly.value) {
+    return;
+  }
   if (!window.confirm(t('settings.confirmPurgeAll', { name: project.value!.name }))) {
     return;
   }
@@ -153,13 +165,16 @@ async function purgeAll(): Promise<void> {
 }
 
 async function removeProject(): Promise<void> {
+  if (readOnly.value) {
+    return;
+  }
   if (!window.confirm(t('settings.confirmDeleteProject', { name: project.value!.name }))) {
     return;
   }
   try {
     await api.projects.remove(projectId.value);
     localStorage.removeItem(LAST_PROJECT_KEY);
-    void router.push('/kbs');
+    void router.push({ name: 'projects' });
   } catch (e) {
     fail(e);
   }
@@ -184,11 +199,14 @@ onMounted(async () => {
       </div>
     </div>
 
+    <div v-if="readOnly" class="alert warn" role="note" data-state="read-only"><strong>{{ t('demo.readOnly.badge') }}</strong> · {{ t('demo.readOnly.note') }}</div>
+    <div v-else-if="IS_MOCK" class="alert info" role="note" data-state="memory-only">{{ t('demo.memory.note') }}</div>
     <div v-if="message" class="alert" :class="{ info: message.tone === 'ok' }" role="status">{{ message.text }}</div>
 
     <section class="card">
       <div class="card-head"><h2>{{ t('settings.general.title') }}</h2></div>
       <form class="card-body form" @submit.prevent="saveProject">
+        <fieldset class="lock form" :disabled="readOnly" data-lock="general">
         <div class="field">
           <label for="s-name">{{ t('settings.general.name') }}</label>
           <input id="s-name" v-model="form.name" class="input" maxlength="80" required />
@@ -212,6 +230,7 @@ onMounted(async () => {
           <button type="submit" class="btn primary" :disabled="savingProject">{{ savingProject ? t('common.saving') : t('common.save') }}</button>
           <span class="muted mono">Project ID {{ projectId }}</span>
         </div>
+        </fieldset>
       </form>
     </section>
 
@@ -228,6 +247,7 @@ onMounted(async () => {
       </div>
       <div class="card-body">
         <p class="muted lead">{{ t('settings.pricing.lead') }}</p>
+        <div v-if="IS_MOCK" class="alert info" role="note" data-state="simulated-pricing" style="margin-bottom: 10px"><strong>{{ t('demo.simulated') }}</strong> · {{ t('demo.pricing.note') }}</div>
         <div v-if="unpriced.length" class="alert warn" style="margin-bottom: 10px">
           {{ t('settings.pricing.unpriced') }}
           <button v-for="m in unpriced" :key="m" type="button" class="btn sm" style="margin-left: 6px" @click="draft.model = m">{{ m }}</button>
@@ -279,9 +299,9 @@ onMounted(async () => {
           <span>{{ t('settings.retention.prefix') }}</span>
           <input v-model.number="retainDays" class="input days" type="number" min="1" :aria-label="t('settings.retention.daysAria')" />
           <span>{{ t('settings.retention.suffix') }}</span>
-          <button type="button" class="btn" :disabled="purging" @click="purgeOld">{{ t('settings.retention.purge') }}</button>
+          <button type="button" class="btn" data-action="purge-old" :disabled="purging || readOnly" @click="purgeOld">{{ t('settings.retention.purge') }}</button>
           <span class="grow" />
-          <button type="button" class="btn danger" :disabled="purging || !project!.stats.traceCount" @click="purgeAll">{{ t('settings.retention.purgeAll') }}</button>
+          <button type="button" class="btn danger" data-action="purge-all" :disabled="purging || readOnly || !project!.stats.traceCount" @click="purgeAll">{{ t('settings.retention.purgeAll') }}</button>
         </div>
       </div>
     </section>
@@ -299,13 +319,22 @@ onMounted(async () => {
       <div class="card-head"><h2>{{ t('settings.danger.title') }}</h2></div>
       <div class="card-body row">
         <span class="grow muted">{{ t('settings.danger.desc') }}</span>
-        <button type="button" class="btn danger" @click="removeProject">{{ t('settings.danger.title') }}</button>
+        <button type="button" class="btn danger" data-action="delete-app" :disabled="readOnly" @click="removeProject">{{ t('settings.danger.title') }}</button>
       </div>
     </section>
   </div>
 </template>
 
 <style scoped>
+.lock {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.lock:disabled {
+  opacity: 0.75;
+}
 .narrow {
   max-width: 860px;
 }

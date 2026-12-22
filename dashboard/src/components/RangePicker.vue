@@ -62,6 +62,19 @@ function setBound(key: 'from' | 'to', value: string): void {
 </template>
 
 <style scoped>
+.range {
+  max-width: 100%;
+}
+@media (max-width: 760px) {
+  .seg {
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .range .input {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
+}
 .seg {
   display: inline-flex;
   padding: 3px;

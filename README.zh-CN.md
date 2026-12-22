@@ -2,7 +2,7 @@
 
 # elpis-observe
 
-**如实呈现每一步的链路观测平台。**
+**从计划到最终回答，追踪一次 Agent 运行。无需知识库。**
 
 面向 [`@fsiaonma/elpis`](https://github.com/fsiaonma/elpis) 与 `elpis-rag` 的轻量级、自托管 Agent / RAG 链路观测平台。<br />
 单文件 SQLite 持久化存储，在浏览器中清晰查看每次运行的链路树、耗时、召回命中、文档分块、Token 与成本。
@@ -18,24 +18,18 @@
 
 [English](./README.md) · **简体中文**
 
-<br />
-
-<a href="https://fsiaonma.github.io/elpis-observe/demo/">
-  <img src="docs/assets/demo-preview.png" alt="elpis-observe 控制台预览：展示请求总览、召回指标、耗时归因与成本估算" width="960" />
-</a>
-
 </div>
 
 ---
 
 ## 为什么选择 elpis-observe？
 
-Elpis 自身负责数据采集——Agent 的 `TraceService` 与 RAG 的 `RagTraceBuilder` 会直接将 Trace 写入 JSON 文件。**elpis-observe** 不注入 SDK、不改写原始载荷，只专注做好三件事：**导入、存储、可视化**。
+即使 `lookup_order` 抛错，Agent 仍可能回答“已发货”。Observe 同时保留这两个事实。按 `runId` 搜索，沿委派链查看失败和重试，再准备回归用例。**Observe 解释运行过程，Eval 判断任务是否合格。** 任何应用都可以按约定格式生成 JSON，无须安装 Elpis 运行时、提供模型密钥、接入 SDK 或启动 Eval 服务。
 
 | 设计原则 | 具体表现 |
 | --- | --- |
 | **原样保存** | 原始记录带 SHA-256 内容哈希写入 SQLite，按「项目 + Trace ID」幂等导入。任意 Trace 详情页均可直接下载原始 JSON。 |
-| **耗时口径透明** | RAG 步骤记录精确的 `startTime` / `endTime`；Agent 步骤在完成时打点（记录耗时为 `0 ms`），界面按距上一步结束的间隔推算近似值，以 `~` 开头并明确标注。 |
+| **耗时口径透明** | Elpis 2.2 的实测区间可以是 0 ms。区分实测、估算（`~`）、歧义和不可得。 |
 | **成本绝不猜数** | 不内置任何模型价格，在 Settings 中按每百万 Token 配置单价后计算。未配置单价显示为**「未知」**（不会算成 `0`）；部分可计价显示 `≥ 金额`；按默认模型估算的用量带「估」标记。 |
 | **本地优先** | 无账号、无登录、无外部数据库依赖、无任何外发上报。本地运行与 Docker Compose 默认均仅监听 `127.0.0.1:8082`。 |
 
@@ -55,7 +49,7 @@ Elpis 自身负责数据采集——Agent 的 `TraceService` 与 RAG 的 `RagTra
 
 **[https://fsiaonma.github.io/elpis-observe/demo/](https://fsiaonma.github.io/elpis-observe/demo/)**
 
-体验版完全在客户端运行，内置示例数据（包含 Agent + RAG 工作区及多知识库对比）。所有修改仅保存在内存中，刷新页面后自动重置。
+本地静态构建只使用合成样例。内置 Agent 应用和 Eval 预览只读；可新建演示应用体验模拟导入。RAG 样例及价格的修改只在内存中，刷新后恢复。演示不接收访客文件、不读本机目录、不请求真实 API。上面的线上链接指向已发布版本，不一定包含当前工作区的改动。
 
 ## 快速开始
 
@@ -71,7 +65,24 @@ npm run build
 npm start          # http://127.0.0.1:8082
 ```
 
-打开 `http://127.0.0.1:8082`，新建项目（或同步本地 `elpis-rag/data` 目录），进入「上传数据」，将 Trace 文件或整个目录拖入即可。
+打开 `http://127.0.0.1:8082/projects`。应用对应原项目，不等于 Agent 名称。需要隔离环境时请分别建应用。原有 `/kbs`、`/kb/:id/*`、`/p/:id/*` 和 `/compare` 链接仍可使用。
+
+### 第一次导入
+
+1. **Agent：** 选择「新建应用」，输入 `orders`，进入「导入数据 → Agent Trace」，选择 Elpis 2.2 区间模式。把下面的合成样例保存为 `order.json` 并导入：
+
+```json
+{"runId":"order-root","agentName":"orders","createdAt":"2026-12-01T08:00:00Z","input":"Track sample order","output":"已发货","steps":[{"type":"plan","startedAt":1796112000000,"endedAt":1796112000020,"model":"qa-model","usage":{"inputTokens":100,"outputTokens":20,"totalTokens":120}},{"type":"tool","name":"lookup_order","source":"mcp","startedAt":1796112000022,"endedAt":1796112000022,"error":{"code":"TOOL_ERROR","message":"Synthetic timeout"}}]}
+```
+
+2. 时间选「全部」，从失败步骤卡片进入 `order-root`。预期 1 个根请求、有最终输出、1 次调用抛错、工具实测 0 ms、120 Token。同一 ID 导入另一应用不会串联。要体验三层委派，可执行 `sh sdd/part2-agent-observability/qa.sh node sdd/part2-agent-observability/vectors.mjs`，只将命令输出目录下的 `orders/` 导入新应用。
+3. **RAG：** 使用 RAG 同步入口，指定允许目录下的 `elpis-rag/data`，或切到 RAG 导入页签。RAG 和混合项目保留文档、分块和对比功能。Agent 文件必须明确选择目标应用；只有 RAG 支持按知识库自动归类。
+
+### 准备 Eval v1 用例
+
+在 Agent 根运行上点「准备 Eval 用例」。手填用例集 `shipping`、版本标签 `before`、稳定用例 ID `shipping-1`（不能用运行 ID）、脱敏输入；实际调用和调用成功两条规则都填 `lookup_order`，回答包含填「已发货」。要评估回答，须手动附上已审核的回答；省略不等于显式空串。检查投影步骤和警告，二次确认后分别下载批次 `batch` 和来源 `origin`。只把批次交给 Eval；来源留在本地，应用 ID 与源运行 ID 不是 Eval 报告 ID。修复版改为 `after`，复用用例集、用例 ID、输入和规则。不会自动发送到 Eval。
+
+支持 `stepsCalled`、`stepsSucceeded`、`outputNotEmpty`、`outputContainsAny`。无法表示或不完整的证据会被拒绝，或省略并提示。一次一题，最多 64 KiB、100 个投影步骤、4 层、输出 8192 个 UTF-16 单元。详见[输入和导出契约](sdd/part2-agent-observability/contract.md)。
 
 ### Docker Compose
 
@@ -90,11 +101,12 @@ npm run dev
 # 本地运行静态演示版（无需后端）
 npm run dev:demo -w dashboard
 
-# 构建静态演示版产物
-npm run build:demo
+# 按 Pages 子路径构建。两种构建都会替换 dashboard/dist，之后恢复普通版本。
+VITE_BASE=/elpis-observe/demo/ npm run build:demo
+npm run build
 
-# 运行全部测试（Server: 42 个 via node --test，Dashboard: 43 个 via vitest）
-npm test
+# 使用独立本地路径运行前后端测试
+sh sdd/part2-agent-observability/qa.sh npm test
 ```
 
 > [!WARNING]
@@ -112,20 +124,19 @@ npm test
 
 **导入规则：**
 
-- **幂等写入：** 以「项目 + Trace ID」为键并计算 SHA-256 内容哈希。重复上传相同内容会跳过（未变化）；内容变化（例如运行结束后重新导出）会替换更新。
+- **幂等写入：** 同项目、同 ID、同内容及时间模式会跳过，修改内容或模式会更新。不同来源不得覆盖同一 ID。默认每文件 32 MiB、每请求 500 文件、每文件 1000 条、每条 Agent 记录最多 10000 步、含根层 16 层。
 - **错误隔离：** 单个文件损坏或某条记录格式不对不影响其余内容，具体原因会列在逐文件上传报告中。
-- **父子运行关联：** Agent 的 `delegation` 步骤带有 `childRunId`，子运行上传后会自动关联到父运行，上传顺序无关。子运行默认不计入「请求」数，避免重复统计。
+- **父子运行关联：** `delegation.childRunId` 只在同一应用内关联。优先内嵌步骤，缺少时用唯一子文件补全。缺失或冲突会提示。循环、自指、多父的歧义边不计子明细。导入独立子文件不会重复累计根请求用量。
 - **自动归类：** `POST /api/uploads/auto` 会按 `knowledgeBaseId` 自动归类到对应知识库，若不存在则自动创建占位知识库。
 - **原样保存：** 原始 JSON 记录完整保留，可在 Trace 详情页下载。
 
 ### 命令行示例
 
-批量上传一个目录的 Trace 到指定项目：
+上传已审核的 Agent 记录到现有应用：
 
 ```bash
-PROJECT=<项目 ID>
-find .elpis/trace -name '*.json' -print0 \
-  | xargs -0 -n 50 sh -c 'curl -sS "http://127.0.0.1:8082/api/projects/'"$PROJECT"'/uploads" $(printf -- "-F files=@%s " "$@")' _
+PROJECT='替换为应用ID'
+curl -sS -F timingMode=interval -F 'files=@order.json' "http://127.0.0.1:8082/api/projects/$PROJECT/uploads"
 ```
 
 按 `knowledgeBaseId` 自动归类上传 RAG Trace：
@@ -155,25 +166,24 @@ curl -sS -X POST http://127.0.0.1:8082/api/sync \
 | `incomplete`（未完成） | **Agent：** 没有 `output`（可能是出错中止，也可能是导出时仍在执行，采集数据无法区分）。 |
 | `blocked`（已拦截） | **Agent：** 被 Guardrail 拦截。 |
 
-若 Agent 运行中某个工具调用失败、但最终仍给出了答案，状态仍记为「成功」，并同时标出失败步骤数。
+根层 Guardrail 使旧状态优先显示 `blocked`，仍可能有输出。`hasOutput` 包括显式空串；它和 `success` 均不代表任务通过。计划与参数拒绝不算实际执行。`TOOL_ERROR` / `SKILL_ERROR` 表示实际执行抛错；重试按同一次运行、同类型同名动作失败或被拒后的再次尝试推断。运行错误率与含执行错误请求占比均以筛选后的根请求为分母（空时为 null）。只有 `tool.source="mcp"` 标记 MCP。可选 `step.sandbox` 的 `executionId`、`operation`、`status`（`success|error|blocked`）仅为应用声明，不代表 Observe 调用了沙箱。
 
 ### 耗时
 
 - **RAG 步骤**记录了精确的 `startTime` / `endTime`，耗时准确。
-- **Agent 步骤**仅在完成时打点（`startedAt === endedAt`，记录耗时为 `0 ms`）。平台使用「距上一步结束的间隔」作为近似值，界面上以 `~` 开头并注明是推算。`delegation` 步骤拥有真实的起止时间。
-- **Trace 总耗时** = 最后一步结束时间 − 开始时间。
-- **分位数**（`P50` / `P95` / `P99`）采用最近秩法，在所选时间范围内的全部根 Trace 上计算。
+- **Agent 时间模式** `timingMode`：默认 `auto` 保留正区间，起止相等标为歧义。`interval` 保留 Elpis 2.2.0 实测 0 ms。`legacy-point` 对相等打点按同层前一步结束或本层起点估算；`auto` 有依据时也这样估算。缺失或反向时间不可得。读取历史记录不重新解释时间。
+- **墙钟时间**为有效起止跨度，不能把并行步骤相加。P50/P95/P99 只使用所选范围内耗时有效的根请求，按最近秩计算。
 
 ### Token 与成本
 
 - Token 取自 Agent `plan` 步骤的 `usage` 以及 RAG `LLM Generation` 步骤的 `output.usage`。未记录的显示为「未记录」，不当作 `0`。
 - **平台不内置任何价格。** 在 **Settings** 中按模型配置每百万 Token 的输入 / 输出单价后才会计算成本。
 - 没有单价的用量显示为**「未知」**（不会算成 `0`）；部分有单价、部分没有时显示 `≥ 金额`。
-- Agent Trace 不记录模型名。可为项目设置「默认模型」，该部分用量将按默认模型单价估算，并带「估」标记。
+- 缺模型名时可按项目默认模型估算并标记。仅有总量而无输入/输出拆分时不能计价；显式零不等于未记录。独立调用只计一次，不叠加委派汇总。三层样例按合成单价 2/4 计算为 `(150 × 2 + 35 × 4) / 1,000,000 = 0.00044`。
 
 ### 敏感数据
 
-脱敏在采集端完成。例如 `elpis-rag` 会把 Prompt 记为 `{ "redacted": true }`，平台仅显示「已脱敏」，不会也不会尝试还原原文。平台不对内容做二次处理，访问日志也不记录请求体。
+**上传前先脱敏。** SQLite、备份和原始下载会保留记录内容，包括残留参数、错误或凭据。原始下载是单条 JSON 记录，不保留原文件排版，也不是脱敏导出。请将 `OBSERVE_ALLOWED_LOCAL_ROOTS` 限制在专用目录并保护数据库。Eval 投影不自动带入输入、回答、参数、错误全文、路径或 Sandbox ID；仍需审核工具名和全部手填字段。
 
 ## 配置
 
@@ -203,16 +213,17 @@ curl -sS -X POST http://127.0.0.1:8082/api/sync \
 | `GET /api/health` | 健康检查（会实际查询数据库） |
 | `GET` `POST /api/projects` | 项目 / 知识库列表（含统计）· 新建 |
 | `GET` `PATCH` `DELETE /api/projects/:id` | 查看 · 修改（`name`、`kbId`、`description`、`defaultModel`）· 删除项目及其全部数据 |
-| `POST /api/projects/:id/uploads` | 上传文件（`multipart/form-data`，字段名 `files`） |
+| `POST /api/projects/:id/uploads` | 上传文件（`multipart/form-data`，字段 `files`、可选 `timingMode`） |
 | `GET /api/projects/:id/uploads` | 上传记录列表 |
 | `GET /api/projects/:id/uploads/:uploadId` | 逐文件上传报告详情 |
 | `POST /api/uploads/auto` | 上传文件并按 `knowledgeBaseId` 自动归类 |
-| `GET /api/projects/:id/traces` | Trace 列表（参数：`q` `status` `source` `name` `model` `hasError` `includeChildren` `from` `to` `sort` `order` `page` `pageSize`） |
+| `GET /api/projects/:id/traces` | Trace 列表（参数：`q` `status` `source` `name` `model` `hasError` `hasExecutionError` `hasOutput` `includeChildren` `from` `to` `sort` `order` `page` `pageSize`） |
 | `GET /api/projects/:id/filters` | 列表筛选项（名称、来源、模型） |
 | `GET` `DELETE /api/projects/:id/traces/:traceId` | Trace 详情（含全部 Span）· 删除 |
 | `GET /api/projects/:id/traces/:traceId/raw` | 下载上传时的原始 JSON 记录 |
 | `POST /api/projects/:id/purge` | 清理数据：`{ "before": <毫秒时间戳> }` 或 `{ "all": true }` |
-| `GET /api/projects/:id/analytics` | 总览与统计（参数：`from` `to` `tzOffsetMinutes`） |
+| `GET /api/projects/:id/analytics` | 根请求总览与统计（参数：`from` `to` `tzOffsetMinutes` `source` `name`） |
+| `POST /api/projects/:id/traces/:traceId/eval-preview` | 仅 Agent 根运行。`{suite, variant:{label}, caseId, input, assert, output?}` → `{batch, origin, warnings}`，不保存 |
 | `GET /api/projects/:id/documents` | 文档与分块质量分析 |
 | `GET /api/compare` | 多知识库对比（参数：`ids` `from` `to` `tzOffsetMinutes`，默认前 6 个） |
 | `GET /api/sync/status` | 本地同步状态、允许根目录与上次报告 |

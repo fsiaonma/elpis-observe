@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { RouterLink, type RouteLocationRaw } from 'vue-router';
+
 defineProps<{
   label: string;
   value: string;
@@ -6,6 +8,9 @@ defineProps<{
   hint?: string;
   tone?: 'ok' | 'err' | 'warn' | 'info' | 'accent' | 'muted';
   loading?: boolean;
+  /** 给出时整张卡片是一个链接，通常指向同一筛选范围下的列表。 */
+  to?: RouteLocationRaw;
+  linkLabel?: string;
 }>();
 
 function onMove(e: PointerEvent): void {
@@ -18,7 +23,14 @@ function onMove(e: PointerEvent): void {
 </script>
 
 <template>
-  <div class="stat" :class="tone ? `tone-${tone}` : undefined" :title="hint" @pointermove="onMove">
+  <component
+    :is="to ? RouterLink : 'div'"
+    class="stat"
+    :class="[tone ? `tone-${tone}` : undefined, { linked: !!to }]"
+    :to="to"
+    :title="hint"
+    @pointermove="onMove"
+  >
     <div class="stat-glow" aria-hidden="true" />
     <div class="stat-beam" aria-hidden="true" />
     <div class="stat-inner">
@@ -26,11 +38,27 @@ function onMove(e: PointerEvent): void {
       <div v-if="loading" class="skeleton" style="height: 28px; width: 62%; margin-top: 8px" />
       <div v-else class="value num" :class="tone">{{ value }}</div>
       <div v-if="sub && !loading" class="sub ellipsis" :title="sub">{{ sub }}</div>
+      <div v-if="to && linkLabel && !loading" class="go">{{ linkLabel }} →</div>
     </div>
-  </div>
+  </component>
 </template>
 
 <style scoped>
+.stat.linked {
+  display: block;
+  color: inherit;
+  text-decoration: none;
+  cursor: pointer;
+}
+.stat.linked:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.go {
+  margin-top: 4px;
+  color: var(--accent);
+  font-size: 11.5px;
+}
 .stat {
   --mx: 50%;
   --my: 0%;

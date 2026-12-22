@@ -5,7 +5,7 @@
 
   const TITLES = {
     en: 'elpis-observe · Trace observability with nothing invented',
-    zh: 'elpis-observe · 运行链路可视化，所见皆为原始记录',
+    zh: 'elpis-observe · Agent 与 RAG 运行观测，所见皆为原始记录',
   };
 
   function setLang(lang) {

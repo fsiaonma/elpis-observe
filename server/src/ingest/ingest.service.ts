@@ -2,7 +2,10 @@ import { Injectable, Logger } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { DatabaseService } from '../db/database.service.js';
 import { ProjectsService } from '../projects/projects.service.js';
-import { NormalizedTrace, normalizeTrace, parseTraceFile } from './normalize.js';
+import { mergeObserveMeta, usageStatusOf } from './evidence.js';
+import { MAX_RECORDS_PER_FILE, type TimingMode } from './limits.js';
+import { NormalizedTrace, detectSource, normalizeTrace, parseTraceFile } from './normalize.js';
+import { rebuildAgentGraph } from './relations.js';
 
 export interface UploadedFile {
   name: string;
@@ -32,7 +35,23 @@ export interface UploadReport {
   files: FileReport[];
 }
 
+export interface ImportOptions {
+  timingMode?: TimingMode;
+}
+
 const json = (v: unknown): string | null => (v === undefined ? null : JSON.stringify(v));
+
+function contentHash(raw: string, source: string, timingMode: TimingMode): string {
+  const payload = source === 'elpis-agent' ? `${raw}\0${timingMode}` : raw;
+  return createHash('sha256').update(payload).digest('hex');
+}
+
+function coverageOf(trace: NormalizedTrace): 'complete' | 'missing' {
+  const delegations = trace.spans.filter((s) => s.type === 'delegation');
+  if (!delegations.length) return 'complete';
+  const nested = new Set(trace.spans.filter((s) => s.parentSpanId).map((s) => s.parentSpanId));
+  return delegations.every((d) => nested.has(d.spanId) || !d.linkedTraceId) ? 'complete' : 'missing';
+}
 
 @Injectable()
 export class IngestService {
@@ -52,6 +71,7 @@ export class IngestService {
     const createdAt = Date.now();
     const reports: FileReport[] = [];
     const routed = new Map<string, { id: string; kbId: string; name: string; count: number }>();
+    const touched = new Set<string>();
 
     for (const file of files) {
       const report: FileReport = { fileName: file.name, status: 'ok', traces: [] };
@@ -60,6 +80,7 @@ export class IngestService {
       try {
         const text = typeof file.content === 'string' ? file.content : file.content.toString('utf-8');
         records = parseTraceFile(text);
+        this.assertRecordLimit(records);
       } catch (error) {
         report.status = 'failed';
         report.error = (error as Error).message;
@@ -78,8 +99,9 @@ export class IngestService {
           }
           const kb = this.projects.ensureByKbId(kbId);
           const result = this.database.db.transaction(() =>
-            this.upsertTrace(kb.id, trace, record, file.name, uploadId, createdAt),
+            this.upsertTrace(kb.id, trace, record, file.name, uploadId, createdAt, 'auto'),
           )();
+          touched.add(kb.id);
           report.traces.push({
             traceId: trace.traceId,
             source: trace.source,
@@ -111,6 +133,10 @@ export class IngestService {
       }
     }
 
+    for (const projectId of touched) {
+      this.database.db.transaction(() => rebuildAgentGraph(this.database.db, projectId))();
+    }
+
     const count = (r: TraceImportResult) =>
       reports.reduce((n, f) => n + f.traces.filter((t) => t.result === r).length, 0);
     return {
@@ -136,16 +162,21 @@ export class IngestService {
     now = Date.now(),
   ): TraceImportResult {
     const trace = normalizeTrace(record);
-    return this.database.db.transaction(() =>
-      this.upsertTrace(projectId, trace, record, fileName, uploadId, now),
+    const result = this.database.db.transaction(() =>
+      this.upsertTrace(projectId, trace, record, fileName, uploadId, now, 'auto'),
     )();
+    if (trace.source === 'elpis-agent') {
+      this.database.db.transaction(() => rebuildAgentGraph(this.database.db, projectId))();
+    }
+    return result;
   }
 
   /**
    * 导入一批文件。每个文件单独处理：坏文件只影响自己，并在报告里说明原因。
    * 同一项目内按 traceId 幂等：内容没变则跳过，变了（例如运行结束后重新导出）则整体替换。
    */
-  importFiles(projectId: string, files: UploadedFile[]): UploadReport {
+  importFiles(projectId: string, files: UploadedFile[], options: ImportOptions = {}): UploadReport {
+    const timingMode = options.timingMode ?? 'auto';
     const uploadId = randomUUID();
     const createdAt = Date.now();
     const reports: FileReport[] = [];
@@ -157,6 +188,7 @@ export class IngestService {
       try {
         const text = typeof file.content === 'string' ? file.content : file.content.toString('utf-8');
         records = parseTraceFile(text);
+        this.assertRecordLimit(records);
       } catch (error) {
         report.status = 'failed';
         report.error = (error as Error).message;
@@ -166,9 +198,10 @@ export class IngestService {
       const recordErrors: string[] = [];
       records.forEach((record, index) => {
         try {
-          const trace = normalizeTrace(record);
+          const source = detectSource(record);
+          const trace = normalizeTrace(record, source === 'elpis-agent' ? { timingMode } : {});
           const result = this.database.db.transaction(() =>
-            this.upsertTrace(projectId, trace, record, file.name, uploadId, createdAt),
+            this.upsertTrace(projectId, trace, record, file.name, uploadId, createdAt, timingMode),
           )();
           report.traces.push({
             traceId: trace.traceId,
@@ -195,6 +228,8 @@ export class IngestService {
         }
       }
     }
+
+    this.database.db.transaction(() => rebuildAgentGraph(this.database.db, projectId))();
 
     const count = (r: TraceImportResult) =>
       reports.reduce((n, f) => n + f.traces.filter((t) => t.result === r).length, 0);
@@ -227,6 +262,16 @@ export class IngestService {
     return summary;
   }
 
+  rebuildRelations(projectId: string): void {
+    this.database.db.transaction(() => rebuildAgentGraph(this.database.db, projectId))();
+  }
+
+  private assertRecordLimit(records: unknown[]): void {
+    if (records.length > MAX_RECORDS_PER_FILE) {
+      throw new Error(`每文件最多 ${MAX_RECORDS_PER_FILE} 条记录`);
+    }
+  }
+
   private upsertTrace(
     projectId: string,
     trace: NormalizedTrace,
@@ -234,33 +279,39 @@ export class IngestService {
     fileName: string,
     uploadId: string | null,
     now: number,
+    timingMode: TimingMode,
   ): TraceImportResult {
     const db = this.database.db;
     const raw = JSON.stringify(record);
-    const hash = createHash('sha256').update(raw).digest('hex');
+    const hash = contentHash(raw, trace.source, timingMode);
 
     const existing = db
-      .prepare('SELECT id, content_hash FROM traces WHERE project_id = ? AND trace_id = ?')
-      .get(projectId, trace.traceId) as { id: number; content_hash: string } | undefined;
-    if (existing && existing.content_hash === hash) {
+      .prepare('SELECT id, content_hash, source, metadata FROM traces WHERE project_id = ? AND trace_id = ?')
+      .get(projectId, trace.traceId) as
+      | { id: number; content_hash: string; source: string; metadata: string }
+      | undefined;
+    if (existing && existing.source !== trace.source) {
+      throw new Error('同项目同 ID 已存在其他来源的记录，拒绝覆盖');
+    }
+    const legacyHash = createHash('sha256').update(raw).digest('hex');
+    if (existing && (existing.content_hash === hash || (timingMode === 'auto' && existing.content_hash === legacyHash))) {
       return 'unchanged';
     }
     if (existing) {
       db.prepare('DELETE FROM traces WHERE id = ?').run(existing.id);
     }
 
-    // 这条运行是否是别的运行委派出来的子运行
-    const parent = db
-      .prepare(
-        `SELECT t.trace_id FROM spans s JOIN traces t ON t.id = s.trace_pk
-          WHERE s.project_id = ? AND s.linked_trace_id = ? LIMIT 1`,
-      )
-      .get(projectId, trace.traceId) as { trace_id: string } | undefined;
-
     const knowledgeBaseId =
       typeof trace.metadata.knowledgeBaseId === 'string' && trace.metadata.knowledgeBaseId.trim()
         ? trace.metadata.knowledgeBaseId.trim()
         : null;
+
+    const observe = {
+      ...(trace.source === 'elpis-agent' ? { timingMode } : {}),
+      coverage: coverageOf(trace),
+      usageStatus: usageStatusOf(trace.spans),
+    };
+    const storedMeta = mergeObserveMeta(trace.metadata, observe);
 
     const info = db
       .prepare(
@@ -275,8 +326,8 @@ export class IngestService {
         projectId, trace.traceId, trace.source, trace.name, trace.kind, trace.status,
         trace.inputPreview, json(trace.input), json(trace.output), trace.startedAt, trace.endedAt,
         trace.durationMs, trace.inputTokens, trace.outputTokens, trace.totalTokens,
-        JSON.stringify(trace.models), trace.spanCount, trace.errorCount, parent?.trace_id ?? null,
-        knowledgeBaseId, JSON.stringify(trace.metadata), raw, hash, fileName, uploadId, now,
+        JSON.stringify(trace.models), trace.spanCount, trace.errorCount, null,
+        knowledgeBaseId, JSON.stringify(storedMeta), raw, hash, fileName, uploadId, now,
       );
     const tracePk = Number(info.lastInsertRowid);
 
@@ -287,26 +338,17 @@ export class IngestService {
          input_tokens, output_tokens, total_tokens, error_code, error_message, linked_trace_id
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    const children = new Set<string>();
     for (const s of trace.spans) {
+      const spanMeta = s.ambiguousTiming
+        ? { ...s.metadata, _observe: { ambiguousTiming: true } }
+        : s.metadata;
       insertSpan.run(
         projectId, tracePk, s.spanId, s.parentSpanId, s.seq, s.depth, s.name, s.type, s.category,
         s.status, s.startedAt, s.endedAt, s.durationMs, s.elapsedMs, s.timing, json(s.input),
         json(s.output),
-        JSON.stringify(s.metadata), s.model, s.inputTokens, s.outputTokens, s.totalTokens,
+        JSON.stringify(spanMeta), s.model, s.inputTokens, s.outputTokens, s.totalTokens,
         s.errorCode, s.errorMessage, s.linkedTraceId,
       );
-      if (s.linkedTraceId) {
-        children.add(s.linkedTraceId);
-      }
-    }
-
-    // 已经导入的子运行，标记其父运行
-    const markChild = db.prepare(
-      'UPDATE traces SET parent_trace_id = ? WHERE project_id = ? AND trace_id = ?',
-    );
-    for (const childId of children) {
-      markChild.run(trace.traceId, projectId, childId);
     }
 
     return existing ? 'updated' : 'created';

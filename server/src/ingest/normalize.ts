@@ -8,9 +8,17 @@
  *      { traceId, knowledgeBaseId, kind, requestId, steps: RagTraceStep[], createdAt }
  */
 
+import {
+  MAX_DELEGATION_DEPTH,
+  MAX_STEPS_PER_RECORD,
+  type TimingMode,
+} from './limits.js';
+
+export type { TimingMode };
 export type TraceSource = 'elpis-agent' | 'elpis-rag';
 export type TraceStatus = 'success' | 'error' | 'incomplete' | 'blocked';
 export type SpanStatus = 'ok' | 'error' | 'running' | 'blocked';
+export type SpanTiming = 'recorded' | 'inferred' | 'unavailable';
 
 export type SpanCategory =
   | 'llm'
@@ -49,7 +57,8 @@ export interface NormalizedSpan {
    *    这里按「距上一步结束的间隔」推算。并行执行的步骤只有第一个能拿到间隔，属于近似值。
    */
   elapsedMs: number | null;
-  timing: 'recorded' | 'inferred';
+  timing: SpanTiming;
+  ambiguousTiming?: boolean;
   input?: unknown;
   output?: unknown;
   metadata: Record<string, unknown>;
@@ -214,6 +223,49 @@ const AGENT_STEP_KEYS = [
   'error', 'usage', 'startedAt', 'endedAt', 'steps', 'childRunId', 'status', 'model',
 ];
 
+export interface NormalizeOptions {
+  timingMode?: TimingMode;
+}
+
+interface StepBudget {
+  steps: number;
+}
+
+function resolveAgentTiming(
+  type: string,
+  startedAt: number | null,
+  endedAt: number | null,
+  previousEnd: number | null,
+  timingMode: TimingMode,
+): { durationMs: number | null; elapsedMs: number | null; timing: SpanTiming; ambiguousTiming?: boolean } {
+  if (startedAt !== null && endedAt !== null && endedAt < startedAt) {
+    return { durationMs: null, elapsedMs: null, timing: 'unavailable' };
+  }
+  const durationMs =
+    startedAt !== null && endedAt !== null ? endedAt - startedAt : null;
+  if (durationMs !== null && durationMs > 0) {
+    return { durationMs, elapsedMs: durationMs, timing: 'recorded' };
+  }
+  const equalPoint = startedAt !== null && endedAt !== null && startedAt === endedAt;
+  if (equalPoint && timingMode === 'interval') {
+    return { durationMs: 0, elapsedMs: 0, timing: 'recorded' };
+  }
+  if (equalPoint) {
+    const ambiguous = timingMode === 'auto' ? { ambiguousTiming: true as const } : {};
+    if (previousEnd !== null) {
+      return {
+        durationMs: 0,
+        elapsedMs: Math.max(0, startedAt - previousEnd),
+        timing: 'inferred',
+        ...ambiguous,
+      };
+    }
+    return { durationMs: 0, elapsedMs: null, timing: 'unavailable', ...ambiguous };
+  }
+  // 单侧缺失或两端皆缺：不可用，不伪装精确 0。
+  return { durationMs: null, elapsedMs: null, timing: 'unavailable' };
+}
+
 function normalizeAgentSteps(
   steps: unknown[],
   parentSpanId: string | null,
@@ -221,11 +273,20 @@ function normalizeAgentSteps(
   out: NormalizedSpan[],
   /** 这一层第一个步骤之前的时间点（运行创建时间或父 delegation 的开始时间）。 */
   origin: number | null,
+  timingMode: TimingMode,
+  budget: StepBudget,
 ): void {
+  if (depth + 1 > MAX_DELEGATION_DEPTH) {
+    throw new TraceFormatError(`委派嵌套超过 ${MAX_DELEGATION_DEPTH} 层`);
+  }
   let previousEnd = origin;
   steps.forEach((raw, index) => {
     if (!isObj(raw)) {
       return;
+    }
+    budget.steps += 1;
+    if (budget.steps > MAX_STEPS_PER_RECORD) {
+      throw new TraceFormatError(`单条记录步骤数超过 ${MAX_STEPS_PER_RECORD}`);
     }
     const type = typeof raw.type === 'string' ? raw.type : 'unknown';
     const spanId = parentSpanId ? `${parentSpanId}.${index + 1}` : `s${index + 1}`;
@@ -238,7 +299,16 @@ function normalizeAgentSteps(
     let name = type;
     let input: unknown;
     let output: unknown;
-    let status: SpanStatus = err ? 'error' : 'ok';
+    let status: SpanStatus = 'ok';
+    if (err) {
+      const code = err.code;
+      if (code && (code === 'GUARDRAIL_BLOCKED' || code.endsWith('_NOT_FOUND') || code === 'NOT_FOUND'
+        || code === 'INVALID_ACTION' || code === 'UNKNOWN_ACTION')) {
+        status = 'blocked';
+      } else {
+        status = 'error';
+      }
+    }
 
     switch (type) {
       case 'plan':
@@ -282,17 +352,9 @@ function normalizeAgentSteps(
       metadata.status = raw.status;
     }
 
-    const durationMs =
-      startedAt !== null && endedAt !== null ? Math.max(0, endedAt - startedAt) : null;
-    // 记录的耗时为 0 说明是「完成时打点」，改用距上一步的间隔推算。
-    let elapsedMs = durationMs;
-    let timing: NormalizedSpan['timing'] = 'recorded';
+    const timed = resolveAgentTiming(type, startedAt, endedAt, previousEnd, timingMode);
     const end = endedAt ?? startedAt;
-    if (type !== 'delegation' && !durationMs && end !== null && previousEnd !== null) {
-      elapsedMs = Math.max(0, end - previousEnd);
-      timing = 'inferred';
-    }
-    if (end !== null) {
+    if (end !== null && timed.timing !== 'unavailable') {
       previousEnd = previousEnd === null ? end : Math.max(previousEnd, end);
     }
 
@@ -307,9 +369,10 @@ function normalizeAgentSteps(
       status,
       startedAt,
       endedAt,
-      durationMs,
-      elapsedMs,
-      timing,
+      durationMs: timed.durationMs,
+      elapsedMs: timed.elapsedMs,
+      timing: timed.timing,
+      ...(timed.ambiguousTiming ? { ambiguousTiming: true } : {}),
       input,
       output,
       metadata,
@@ -318,25 +381,29 @@ function normalizeAgentSteps(
       outputTokens: usage?.outputTokens ?? null,
       totalTokens: usage?.totalTokens ?? null,
       errorCode: err?.code ?? null,
-      errorMessage: err?.message ?? (status === 'error' ? 'delegation failed' : null),
-      linkedTraceId: typeof raw.childRunId === 'string' ? raw.childRunId : null,
+      errorMessage: err?.message ?? (status === 'error' && type === 'delegation' ? 'delegation failed' : null),
+      linkedTraceId: type === 'delegation' && typeof raw.childRunId === 'string' ? raw.childRunId : null,
     });
 
-    if (Array.isArray(raw.steps)) {
-      normalizeAgentSteps(raw.steps, spanId, depth + 1, out, startedAt);
+    if (type === 'delegation' && Array.isArray(raw.steps)) {
+      normalizeAgentSteps(raw.steps, spanId, depth + 1, out, startedAt, timingMode, budget);
     }
   });
 }
 
-function normalizeAgentTrace(raw: Obj): NormalizedTrace {
+function normalizeAgentTrace(raw: Obj, timingMode: TimingMode): NormalizedTrace {
   const spans: NormalizedSpan[] = [];
   const createdAt = toMillis(raw.createdAt);
-  normalizeAgentSteps(raw.steps as unknown[], null, 0, spans, createdAt);
+  normalizeAgentSteps(raw.steps as unknown[], null, 0, spans, createdAt, timingMode, { steps: 0 });
 
-  const starts = spans.map((s) => s.startedAt).filter((v): v is number => v !== null);
-  const ends = spans.map((s) => s.endedAt ?? s.startedAt).filter((v): v is number => v !== null);
-  if (createdAt !== null) {
-    starts.push(createdAt);
+  const starts: number[] = [];
+  const ends: number[] = [];
+  if (createdAt !== null) starts.push(createdAt);
+  for (const s of spans) {
+    if (s.startedAt !== null && s.endedAt !== null && s.endedAt < s.startedAt) continue;
+    if (s.startedAt !== null) starts.push(s.startedAt);
+    if (s.endedAt !== null) ends.push(s.endedAt);
+    else if (s.startedAt !== null) ends.push(s.startedAt);
   }
   const startedAt = starts.length ? Math.min(...starts) : null;
   const endedAt = ends.length ? Math.max(...ends) : null;
@@ -454,7 +521,7 @@ function finishTrace(
     | 'models' | 'spanCount' | 'errorCount'
   >,
 ): NormalizedTrace {
-  const withUsage = t.spans.filter((s) => s.totalTokens !== null);
+  const withUsage = t.spans.filter((s) => s.type !== 'delegation' && s.totalTokens !== null);
   const sum = (pick: (s: NormalizedSpan) => number | null) =>
     withUsage.length ? withUsage.reduce((acc, s) => acc + (pick(s) ?? 0), 0) : null;
   const models = [...new Set(t.spans.map((s) => s.model).filter((m): m is string => !!m))];
@@ -462,7 +529,9 @@ function finishTrace(
     ...t,
     inputPreview: preview(t.input),
     durationMs:
-      t.startedAt !== null && t.endedAt !== null ? Math.max(0, t.endedAt - t.startedAt) : null,
+      t.startedAt !== null && t.endedAt !== null && t.endedAt >= t.startedAt
+        ? t.endedAt - t.startedAt
+        : null,
     inputTokens: sum((s) => s.inputTokens),
     outputTokens: sum((s) => s.outputTokens),
     totalTokens: sum((s) => s.totalTokens),
@@ -485,10 +554,10 @@ export function detectSource(raw: unknown): TraceSource | null {
   return null;
 }
 
-export function normalizeTrace(raw: unknown): NormalizedTrace {
+export function normalizeTrace(raw: unknown, options: NormalizeOptions = {}): NormalizedTrace {
   const source = detectSource(raw);
   if (source === 'elpis-agent') {
-    return normalizeAgentTrace(raw as Obj);
+    return normalizeAgentTrace(raw as Obj, options.timingMode ?? 'auto');
   }
   if (source === 'elpis-rag') {
     return normalizeRagTrace(raw as Obj);

@@ -4,7 +4,7 @@
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>elpis-observe · Trace observability with nothing invented</title>
-	<meta name="description" content="Upload Agent and RAG trace files collected by Elpis, store them in SQLite, and inspect every span, latency, retrieval hit, token, and cost in your browser.">
+	<meta name="description" content="Import Agent runs and RAG traces collected by Elpis, store them in SQLite, and see what was recorded: final output versus failed steps, where each duration comes from, tokens, cost, and delegated runs.">
 	<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='32' y2='32' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0%25' stop-color='%234d8ff5'/%3E%3Cstop offset='100%25' stop-color='%238b7bff'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='8' fill='url(%23g)'/%3E%3Cpath d='M8 21l5-7 4 4 7-9' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 	<link rel="stylesheet" href="site/site.css">
 </head>
@@ -43,10 +43,10 @@
 				<h1 data-lang="en">Trace observability<br>with nothing invented</h1>
 				<h1 data-lang="zh" hidden>链路观测平台</h1>
 				<p class="hero-lead" data-lang="en">
-					Upload Agent and RAG trace files collected by Elpis, or sync a local <code>elpis-rag/data</code> directory. Store everything in SQLite and inspect spans, latency, retrieval hits, tokens, and cost—with clear labels whenever anything is inferred or unpriced.
+					Create an application, import the Agent runs Elpis already writes, and see what was actually recorded: whether a run produced an output, which steps failed or were retried, where each duration comes from, and what tokens cost. RAG traces and a read-only <code>elpis-rag/data</code> sync stay available as a separate entry. Anything estimated, missing, or unpriced is labeled as such.
 				</p>
 				<p class="hero-lead" data-lang="zh" hidden>
-					导入 Elpis 采集的 Agent 与 RAG Trace 文件，或只读同步本地 <code>elpis-rag/data</code> 目录。用 SQLite 持久化保存，查看链路树、耗时、召回命中、Token 与成本；凡是推算或未计价的数据一律明确标注。
+					创建一个应用，导入 Elpis 已经写下的 Agent 运行记录，看清实际记录了什么：有没有最终输出、哪些步骤失败或重试、每个耗时从哪里来、Token 花了多少。RAG Trace 与只读同步本地 <code>elpis-rag/data</code> 作为独立入口保留。凡是估算、缺失或未计价的数据一律明确标注。
 				</p>
 				<div class="hero-actions">
 					<a class="btn btn-primary" href="demo/" data-lang="en">Open live demo</a>
@@ -65,14 +65,51 @@
 				</div>
 			</div>
 			<div class="hero-visual">
-				<a class="hero-visual-link" href="demo/" aria-label="Open elpis-observe live demo">
-					<img
-						src="assets/demo-preview.png"
-						width="1280"
-						height="800"
-						alt="Elpis Observe dashboard showing trace volume, retrieval metrics, latency trends, and span details"
-						decoding="async"
-					>
+				<a class="hero-visual-link" href="demo/#/projects/app-orders/traces/ops-retry" aria-label="Open the synthetic failure-then-retry run in the live demo">
+					<div class="preview" role="img" aria-label="Synthetic example of a trace detail: a run with a final output, one failed step and one retry">
+						<div class="pv-bar-top">
+							<span class="pv-lights"><i></i><i></i><i></i></span>
+							<span class="pv-path">Orders agent / ops-retry</span>
+							<span class="pv-chip" data-lang="en">Synthetic example</span>
+							<span class="pv-chip" data-lang="zh" hidden>合成示例</span>
+						</div>
+						<div class="pv-body">
+							<div class="pv-kpis">
+								<div class="pv-kpi"><small data-lang="en">Final output</small><small data-lang="zh" hidden>最终输出</small><strong class="pv-ok" data-lang="en">Has output</strong><strong class="pv-ok" data-lang="zh" hidden>有输出</strong><em data-lang="en">not a pass verdict</em><em data-lang="zh" hidden>不是通过结论</em></div>
+								<div class="pv-kpi"><small data-lang="en">Execution</small><small data-lang="zh" hidden>执行结果</small><strong class="pv-bad" data-lang="en">1 failed</strong><strong class="pv-bad" data-lang="zh" hidden>1 步失败</strong><em data-lang="en">1 retry</em><em data-lang="zh" hidden>1 次重试</em></div>
+								<div class="pv-kpi"><small>Tokens</small><strong>152</strong><em data-lang="en">usage complete</em><em data-lang="zh" hidden>用量完整</em></div>
+								<div class="pv-kpi"><small data-lang="en">Cost</small><small data-lang="zh" hidden>成本</small><strong>$0.00035</strong><em data-lang="en">priced per model</em><em data-lang="zh" hidden>按模型单价</em></div>
+							</div>
+							<div class="pv-tree">
+							<div class="pv-row ">
+								<span class="pv-name"><i class="pv-dot pv-llm"></i><b>plan</b></span>
+								<span class="pv-track"><i class="pv-bar pv-llm pv-est" style="left:0%;width:18%"></i></span>
+								<span class="pv-dur">~0.50 s</span>
+							</div>
+							<div class="pv-row pv-row-err">
+								<span class="pv-name"><i class="pv-dot pv-tool"></i><b>fetch_inventory</b><span class="pv-mark pv-err" data-lang="en">failed</span><span class="pv-mark pv-err" data-lang="zh" hidden>失败</span><span class="pv-mark">MCP</span></span>
+								<span class="pv-track"><i class="pv-bar pv-tool" style="left:20%;width:16%"></i></span>
+								<span class="pv-dur">0.40 s</span>
+							</div>
+							<div class="pv-row ">
+								<span class="pv-name"><i class="pv-dot pv-llm"></i><b>plan</b></span>
+								<span class="pv-track"><i class="pv-bar pv-llm pv-est" style="left:38%;width:6%"></i></span>
+								<span class="pv-dur">~0.10 s</span>
+							</div>
+							<div class="pv-row ">
+								<span class="pv-name"><i class="pv-dot pv-tool"></i><b>fetch_inventory</b><span class="pv-mark pv-info" data-lang="en">retry</span><span class="pv-mark pv-info" data-lang="zh" hidden>重试</span><span class="pv-mark">MCP</span></span>
+								<span class="pv-track"><i class="pv-bar pv-tool" style="left:58%;width:14%"></i></span>
+								<span class="pv-dur">0.30 s</span>
+							</div>
+							<div class="pv-row ">
+								<span class="pv-name"><i class="pv-dot pv-final"></i><b>final</b></span>
+								<span class="pv-track"><i class="pv-bar pv-final pv-est" style="left:74%;width:10%"></i></span>
+								<span class="pv-dur">~0.20 s</span>
+							</div>
+							</div>
+							<p class="pv-legend"><span data-lang="en"><b>~</b> estimated from the gap since the previous step · others measured</span><span data-lang="zh" hidden><b>~</b> 按上一步间隔估算 · 其余为实测</span></p>
+						</div>
+					</div>
 					<span class="hero-visual-badge" data-lang="en">Interactive demo →</span>
 					<span class="hero-visual-badge" data-lang="zh" hidden>进入交互演示 →</span>
 				</a>
@@ -100,8 +137,14 @@
 				<tr>
 					<th data-lang="en">Honest timings</th>
 					<th data-lang="zh" hidden>耗时口径透明</th>
-					<td data-lang="en">RAG steps record exact <code>startTime</code> and <code>endTime</code>. Agent steps log on completion (<code>0 ms</code>), so inferred durations use the gap since the previous step, prefixed with <code>~</code> and explicitly labeled.</td>
-					<td data-lang="zh" hidden>RAG 步骤有精确的 <code>startTime</code> / <code>endTime</code>。Agent 步骤在完成时打点（记录耗时为 0），界面按距上一步结束的间隔推算近似值，以 <code>~</code> 开头并注明是推算。</td>
+					<td data-lang="en">Every duration names its source: <strong>measured</strong> (recorded start and end), <strong>estimated</strong> (gap since the previous step at the same level, prefixed with <code>~</code>), or <strong>unavailable</strong> (missing or reversed timestamps, shown as n/a). When start equals end and the capture format cannot be told apart, the step is marked <code>~?</code>; pick the timing mode at import to settle it. Wall-clock time and summed step time are never mixed.</td>
+					<td data-lang="zh" hidden>每个耗时都注明来源：<strong>实测</strong>（记录了起止时间）、<strong>估算</strong>（按同一层上一步的间隔计算，以 <code>~</code> 开头）或<strong>不可得</strong>（时间缺失或先后颠倒，不显示数值）。起止时间相同、无法判断采集方式的步骤标为 <code>~?</code>，导入时选择时间口径即可消除歧义。墙钟耗时与步骤累计耗时分开展示，不混用。</td>
+				</tr>
+				<tr>
+					<th data-lang="en">Output is not a verdict</th>
+					<th data-lang="zh" hidden>有输出 ≠ 通过</th>
+					<td data-lang="en">“Has output” and “failed steps” are shown side by side, never merged into one success score. Rejected actions, retries, MCP and Sandbox calls appear only when the record carries that evidence—nothing is guessed from a name. Whether the answer was right is for Eval to decide.</td>
+					<td data-lang="zh" hidden>「有输出」与「执行失败」并列展示，不合并成一个成功率。被拒绝的动作、重试、MCP 与 Sandbox 调用只在记录里有对应证据时才显示，不凭名字猜测。答案对不对，交给 Eval 判断。</td>
 				</tr>
 				<tr>
 					<th data-lang="en">Explicit costs</th>
@@ -123,25 +166,32 @@
 		<div class="section-head">
 			<span class="eyebrow" data-lang="en">CAPABILITIES</span>
 			<span class="eyebrow" data-lang="zh" hidden>核心功能</span>
-			<h2 data-lang="en">Six views for every run</h2>
-			<h2 data-lang="zh" hidden>六个视图看清每次运行</h2>
-			<p data-lang="en">Works with both <code>@fsiaonma/elpis</code> Agent traces and <code>elpis-rag</code> traces, documents, chunks, and knowledge base configs.</p>
-			<p data-lang="zh" hidden>同时支持 <code>@fsiaonma/elpis</code> 的 Agent Trace 与 <code>elpis-rag</code> 的 RAG Trace、文档分块及知识库配置。</p>
+			<h2 data-lang="en">From application to a single step</h2>
+			<h2 data-lang="zh" hidden>从应用一路看到每一步</h2>
+			<p data-lang="en">An application needs only a name. Agent runs from <code>@fsiaonma/elpis</code> come first; <code>elpis-rag</code> traces, documents, chunks, and knowledge base configs remain a separate entry, and an Agent application never shows empty knowledge-base panels.</p>
+			<p data-lang="zh" hidden>创建应用只需要一个名称。优先接入 <code>@fsiaonma/elpis</code> 的 Agent 运行记录；<code>elpis-rag</code> 的 Trace、文档分块与知识库配置作为独立入口保留，Agent 应用不会出现空的知识库面板。</p>
 		</div>
 		<div class="feature-grid">
 			<article class="feature-card">
 				<span class="tag tag-core">core</span>
+				<h3 data-lang="en">Applications</h3>
+				<h3 data-lang="zh" hidden>应用中心</h3>
+				<p data-lang="en">One place for Agent applications and RAG knowledge bases, with search and kind filters. Overview, analytics, and the trace list share the same time range, source, and name filters, and key metrics drill down to the runs behind them.</p>
+				<p data-lang="zh" hidden>Agent 应用与 RAG 知识库集中在一处，支持搜索与按类型筛选。总览、分析和列表共用同一组时间、来源与名称筛选，关键指标可以下钻到对应的运行记录。</p>
+			</article>
+			<article class="feature-card">
+				<span class="tag tag-core">core</span>
 				<h3 data-lang="en">Trace detail</h3>
 				<h3 data-lang="zh" hidden>链路详情</h3>
-				<p data-lang="en">Execution tree and timeline waterfall. Inspect inputs, outputs, errors, tokens, and retrieved document hits. Delegated child runs link automatically in any upload order.</p>
-				<p data-lang="zh" hidden>执行链路树 + 时间线，逐步查看输入、输出、错误、Token 与召回文档片段。被委派的子运行自动关联到父运行，上传顺序无关。</p>
+				<p data-lang="en">Execution tree and timeline waterfall with timing source, execution result, retry, MCP and Sandbox evidence per step. Jump into a delegated child run and back to the parent; the list filters you came from are kept. Child runs link automatically in any upload order.</p>
+				<p data-lang="zh" hidden>执行链路树 + 时间线，每一步标出耗时来源、执行结果、重试以及 MCP / Sandbox 证据。可跳进被委派的子运行再回到父运行，并保留来时的列表筛选；子运行自动关联，上传顺序无关。</p>
 			</article>
 			<article class="feature-card">
 				<span class="tag tag-core">core</span>
 				<h3 data-lang="en">Overview &amp; analytics</h3>
 				<h3 data-lang="zh" hidden>总览与深度分析</h3>
-				<p data-lang="en">Request volume, success rate, P50/P95/P99 latency, token usage, cost, model and step-category breakdowns, slowest requests, and top errors—aggregated live on root traces.</p>
-				<p data-lang="zh" hidden>请求量、成功率、P50/P95/P99 耗时分位、Token 与成本、按模型和步骤类型分布、最慢请求与错误排行，全部在根 Trace 上实时聚合。</p>
+				<p data-lang="en">Root-request volume, runs with output, runs with failed steps, blocked steps and retries, P50/P95/P99 latency with sample counts, tokens and cost with their completeness (complete, lower bound, or not recorded), by agent, model, and step category.</p>
+				<p data-lang="zh" hidden>根请求量、有输出的运行、含失败步骤的运行、被拒绝步骤与重试次数、P50/P95/P99 延迟及样本数，Token 与成本附带完整性说明（完整、下界或未记录），并按 Agent、模型和步骤类型拆分。</p>
 			</article>
 			<article class="feature-card">
 				<span class="tag tag-rag">rag</span>
@@ -159,10 +209,10 @@
 			</article>
 			<article class="feature-card">
 				<span class="tag tag-ingest">ingest</span>
-				<h3 data-lang="en">Upload &amp; local sync</h3>
+				<h3 data-lang="en">Import &amp; local sync</h3>
 				<h3 data-lang="zh" hidden>导入与本地同步</h3>
-				<p data-lang="en">Drop <code>.json</code> / <code>.jsonl</code> files or whole folders with per-file reports, or run a read-only sync on <code>elpis-rag/data</code> that auto-routes by <code>knowledgeBaseId</code>.</p>
-				<p data-lang="zh" hidden>拖入 <code>.json</code> / <code>.jsonl</code> 文件或整个目录并获得逐文件报告；也可只读同步本地 <code>elpis-rag/data</code>，按 <code>knowledgeBaseId</code> 自动归类。</p>
+				<p data-lang="en">Agent import comes first: choose a timing mode, drop <code>.json</code> / <code>.jsonl</code> files or folders, and get a per-file, per-record report (created, updated, unchanged, failed). RAG upload and the read-only <code>elpis-rag/data</code> sync live in their own tab. Raw files are stored as uploaded—they are not redacted.</p>
+				<p data-lang="zh" hidden>默认进入 Agent 导入：选择时间口径，拖入 <code>.json</code> / <code>.jsonl</code> 文件或目录，得到逐文件、逐条记录的报告（新增、更新、未变、失败）。RAG 上传与只读同步 <code>elpis-rag/data</code> 在单独的页签里。原始文件按上传内容原样保存，不做脱敏。</p>
 			</article>
 			<article class="feature-card">
 				<span class="tag tag-core">core</span>
@@ -170,6 +220,13 @@
 				<h3 data-lang="zh" hidden>列表与配置</h3>
 				<p data-lang="en">Search, filter, sort, and paginate traces (with an optional child-run toggle). Configure <code>USD</code> / <code>CNY</code>, model pricing, project default model, and manual purge.</p>
 				<p data-lang="zh" hidden>支持搜索、筛选、排序与分页（可切换显示子运行）。在设置中配置 <code>USD</code> / <code>CNY</code>、模型单价、默认模型与手动清理数据。</p>
+			</article>
+			<article class="feature-card">
+				<span class="tag tag-core">core</span>
+				<h3 data-lang="en">Manual Eval hand-off</h3>
+				<h3 data-lang="zh" hidden>手工 Eval 交接</h3>
+				<p data-lang="en">From an Agent root run, type a redacted case by hand—nothing is pre-filled from the raw record. Preview the strict v1 batch and its origin file, confirm, then download the two JSON files separately. Editing the form invalidates the preview; a missing output and an explicitly empty one stay distinct. Nothing is stored or sent.</p>
+				<p data-lang="zh" hidden>在 Agent 根运行上手工填写脱敏后的用例，不从原始记录预填任何内容。预览严格 v1 批次与来源文件，确认后分别下载两份 JSON。修改表单会让预览失效；「没有输出」与「显式空输出」始终分开。全程不保存、不联网。</p>
 			</article>
 		</div>
 	</section>
@@ -218,8 +275,8 @@ npm start          # http://127.0.0.1:8082</code>
 				<tr>
 					<th data-lang="en">Agent Trace</th>
 					<th data-lang="zh" hidden>Agent Trace</th>
-					<td data-lang="en"><code>@fsiaonma/elpis</code> <code>TraceService</code> → <code>ai.store.trace</code> (default <code>.elpis/trace/&lt;runId&gt;.json</code>). Detected by <code>runId</code> and <code>steps</code>.</td>
-					<td data-lang="zh" hidden><code>@fsiaonma/elpis</code> 的 <code>TraceService</code> → <code>ai.store.trace</code>（默认 <code>.elpis/trace/&lt;runId&gt;.json</code>），按 <code>runId</code> 与 <code>steps</code> 识别。</td>
+					<td data-lang="en"><code>@fsiaonma/elpis</code> <code>TraceService</code> → <code>ai.store.trace</code> (default <code>.elpis/trace/&lt;runId&gt;.json</code>). Detected by <code>runId</code> and <code>steps</code>. Timing mode: <code>auto</code> (default; equal start/end is treated as a completion timestamp and marked ambiguous), <code>interval</code> (trust recorded start/end), or <code>legacy-point</code> (always estimate from the gap).</td>
+					<td data-lang="zh" hidden><code>@fsiaonma/elpis</code> 的 <code>TraceService</code> → <code>ai.store.trace</code>（默认 <code>.elpis/trace/&lt;runId&gt;.json</code>），按 <code>runId</code> 与 <code>steps</code> 识别。时间口径：<code>auto</code>（默认；起止相同按完成时打点处理并标记为有歧义）、<code>interval</code>（采信记录的起止时间）或 <code>legacy-point</code>（一律按间隔估算）。</td>
 				</tr>
 				<tr>
 					<th data-lang="en">RAG Trace</th>
@@ -236,8 +293,14 @@ npm start          # http://127.0.0.1:8082</code>
 				<tr>
 					<th data-lang="en">Batch upload API</th>
 					<th data-lang="zh" hidden>批量上传接口</th>
-					<td data-lang="en"><code>POST /api/projects/:id/uploads</code> (<code>multipart/form-data</code>, field <code>files</code>). Up to <code>MAX_FILES_PER_UPLOAD</code> (default 200) per request.</td>
-					<td data-lang="zh" hidden><code>POST /api/projects/:id/uploads</code>（<code>multipart/form-data</code>，字段名 <code>files</code>）。单次默认上限 <code>MAX_FILES_PER_UPLOAD=200</code>。</td>
+					<td data-lang="en"><code>POST /api/projects/:id/uploads</code> (<code>multipart/form-data</code>, field <code>files</code>, optional <code>timingMode</code>). Defaults: 500 files per request (<code>MAX_FILES_PER_UPLOAD</code>), 32 MiB per file, 1,000 records per file, 10,000 steps per Agent record, 16 levels including the root. Re-importing an Agent run with the same content and timing mode skips it. Changing either updates it. A different source cannot overwrite the same ID in that application.</td>
+					<td data-lang="zh" hidden><code>POST /api/projects/:id/uploads</code>（<code>multipart/form-data</code>，字段名 <code>files</code>，可选 <code>timingMode</code>）。默认上限：单次 500 个文件（<code>MAX_FILES_PER_UPLOAD</code>）、单文件 32 MiB、每文件 1000 条记录、每条 Agent 记录 10000 步、含根层最多 16 层。重复导入同一次 Agent 运行时，内容和计时模式都相同才会跳过，任一变化都会更新。同一应用内不同来源不能覆盖同一 ID。</td>
+				</tr>
+				<tr>
+					<th data-lang="en">Eval preview API</th>
+					<th data-lang="zh" hidden>Eval 预览接口</th>
+					<td data-lang="en"><code>POST /api/projects/:id/traces/:traceId/eval-preview</code>, Agent root runs only. Returns <code>{ batch, origin, warnings }</code> without persisting anything. Steps are reduced to type, Tool/Skill name, and a known error code; inputs, outputs, arguments, and error text are never copied.</td>
+					<td data-lang="zh" hidden><code>POST /api/projects/:id/traces/:traceId/eval-preview</code>，仅限 Agent 根运行。返回 <code>{ batch, origin, warnings }</code>，不落库。步骤只保留类型、Tool / Skill 名称和已知错误码；不复制输入、输出、参数与错误全文。</td>
 				</tr>
 			</tbody>
 		</table>
@@ -249,29 +312,57 @@ npm start          # http://127.0.0.1:8082</code>
 			<span class="eyebrow" data-lang="zh" hidden>在线体验</span>
 			<h2 data-lang="en">Try it in your browser</h2>
 			<h2 data-lang="zh" hidden>在浏览器里直接体验</h2>
-			<p data-lang="en">The static preview runs entirely client-side with built-in mock data. Edits stay in memory and reset on refresh. Explore three sample workspaces or compare them side by side.</p>
-			<p data-lang="zh" hidden>静态体验版完全在浏览器端运行，内置示例数据；所有修改仅保存在当前会话，刷新后恢复。可以直接进入三个预设工作区或体验多库对比。</p>
+			<p data-lang="en"><strong>Simulated data.</strong> The static preview runs entirely in your browser on built-in synthetic records—no real API, no real runs. It does not accept your files: “import” replays a bundled synthetic sample, and the Eval page shows a fixed synthetic preview with no input and no download. The built-in Agent applications are read-only; prices and the RAG samples can be edited in memory and reset on refresh.</p>
+			<p data-lang="zh" hidden><strong>模拟数据。</strong>静态体验版完全在浏览器内运行，只使用内置的合成记录——不请求真实 API，也没有真实运行数据。它不接收你的文件：「导入」只会重放内置的合成样例，Eval 页面只展示固定的合成预览，不接收输入、不提供下载。内置 Agent 应用是只读的；单价与 RAG 样例可在内存里修改，刷新后恢复。</p>
 		</div>
 		<div class="feature-grid feature-grid-4">
 			<article class="feature-card">
-				<h3><a href="demo/#/kb/kb-product-docs/overview" data-lang="en">Product Docs KB</a><a href="demo/#/kb/kb-product-docs/overview" data-lang="zh" hidden>产品文档知识库</a></h3>
-				<p data-lang="en">Production RAG · <code>qwen-max</code> · Qdrant · docs, chunks &amp; retrieval quality</p>
-				<p data-lang="zh" hidden>主力 RAG · <code>qwen-max</code> · Qdrant · 文档分块与检索质量</p>
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/projects/app-orders/overview" data-lang="en">Orders agent</a><a href="demo/#/projects/app-orders/overview" data-lang="zh" hidden>订单 Agent</a></h3>
+				<p data-lang="en">Agent application · three-level delegation · tokens and cost by agent</p>
+				<p data-lang="zh" hidden>Agent 应用 · 三层委派 · 按 Agent 拆分 Token 与成本</p>
 			</article>
 			<article class="feature-card">
-				<h3><a href="demo/#/kb/kb-support-agent/overview" data-lang="en">Support Ops &amp; Agent</a><a href="demo/#/kb/kb-support-agent/overview" data-lang="zh" hidden>客服工单与 Agent 助手</a></h3>
-				<p data-lang="en">Hybrid Agent + RAG · <code>gpt-4o-mini</code> · pgvector · multi-step &amp; child runs</p>
-				<p data-lang="zh" hidden>Agent + RAG 混合链路 · <code>gpt-4o-mini</code> · pgvector · 多步规划与委派</p>
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/projects/app-orders/traces/ops-retry" data-lang="en">Failure, then retry</a><a href="demo/#/projects/app-orders/traces/ops-retry" data-lang="zh" hidden>先失败后重试</a></h3>
+				<p data-lang="en">A run that has an output <em>and</em> a failed step, with retry and MCP evidence</p>
+				<p data-lang="zh" hidden>同时「有输出」又「有失败步骤」的运行，带重试与 MCP 证据</p>
 			</article>
 			<article class="feature-card">
-				<h3><a href="demo/#/kb/kb-engineering-wiki/overview" data-lang="en">Engineering Wiki (Exp)</a><a href="demo/#/kb/kb-engineering-wiki/overview" data-lang="zh" hidden>研发架构 Wiki（实验）</a></h3>
-				<p data-lang="en">Long-context experiment · <code>deepseek-chat</code> · Milvus · Markdown chunks</p>
-				<p data-lang="zh" hidden>长上下文对比实验 · <code>deepseek-chat</code> · Milvus · 大窗口 Markdown 分块</p>
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/projects/app-orders/traces/order-root" data-lang="en">Delegation chain</a><a href="demo/#/projects/app-orders/traces/order-root" data-lang="zh" hidden>委派链路</a></h3>
+				<p data-lang="en">Jump from the root run into child and grandchild runs and back</p>
+				<p data-lang="zh" hidden>从根运行跳进子运行、孙运行，再原路返回</p>
 			</article>
 			<article class="feature-card">
-				<h3><a href="demo/#/compare" data-lang="en">Compare Knowledge Bases</a><a href="demo/#/compare" data-lang="zh" hidden>多知识库对比</a></h3>
-				<p data-lang="en">Side-by-side config diff, latency, Top-1 score, zero-hit rate &amp; coverage</p>
-				<p data-lang="zh" hidden>横向对比配置差异、延迟、Top-1 均分、零命中率与覆盖率</p>
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/projects/app-classify/overview" data-lang="en">Classify agent</a><a href="demo/#/projects/app-classify/overview" data-lang="zh" hidden>分类 Agent</a></h3>
+				<p data-lang="en">Runs without recorded usage: tokens and cost shown as not recorded, never 0</p>
+				<p data-lang="zh" hidden>没有记录用量的运行：Token 与成本显示为未记录，而不是 0</p>
+			</article>
+			<article class="feature-card">
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/projects/app-orders/traces/order-root/eval" data-lang="en">Eval hand-off preview</a><a href="demo/#/projects/app-orders/traces/order-root/eval" data-lang="zh" hidden>Eval 交接预览</a></h3>
+				<p data-lang="en">Read-only synthetic case and its batch / origin preview—no input taken, no download</p>
+				<p data-lang="zh" hidden>只读的合成用例及其批次 / 来源预览——不接收输入，也不提供下载</p>
+			</article>
+			<article class="feature-card">
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/projects/kb-product-docs/overview" data-lang="en">Product Docs KB (RAG)</a><a href="demo/#/projects/kb-product-docs/overview" data-lang="zh" hidden>产品文档知识库（RAG）</a></h3>
+				<p data-lang="en">Existing RAG views · documents, chunks &amp; retrieval quality</p>
+				<p data-lang="zh" hidden>原有 RAG 视图 · 文档分块与检索质量</p>
+			</article>
+			<article class="feature-card">
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/projects/kb-support-agent/overview" data-lang="en">Support Ops (Agent + RAG)</a><a href="demo/#/projects/kb-support-agent/overview" data-lang="zh" hidden>客服工单（Agent + RAG）</a></h3>
+				<p data-lang="en">Mixed application · filter overview and list by source</p>
+				<p data-lang="zh" hidden>混合应用 · 按来源筛选总览与列表</p>
+			</article>
+			<article class="feature-card">
+				<span class="tag tag-ingest" data-lang="en">synthetic</span><span class="tag tag-ingest" data-lang="zh" hidden>合成数据</span>
+				<h3><a href="demo/#/compare" data-lang="en">Compare knowledge bases</a><a href="demo/#/compare" data-lang="zh" hidden>多知识库对比</a></h3>
+				<p data-lang="en">RAG only · config diff, latency, Top-1 score, zero-hit rate &amp; coverage</p>
+				<p data-lang="zh" hidden>仅 RAG · 配置差异、延迟、Top-1 均分、零命中率与覆盖率</p>
 			</article>
 		</div>
 		<p style="text-align:center;margin-top:28px">

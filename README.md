@@ -2,7 +2,7 @@
 
 # elpis-observe
 
-**Trace observability with nothing invented.**
+**Follow an Agent run from plan to final answer. No knowledge base required.**
 
 A lightweight, self-hosted observability platform for Agent and RAG traces produced by [`@fsiaonma/elpis`](https://github.com/fsiaonma/elpis) and `elpis-rag`.<br />
 Store everything in a single SQLite file and inspect every span, latency, retrieval hit, document chunk, token, and cost in your browser.
@@ -18,24 +18,18 @@ Store everything in a single SQLite file and inspect every span, latency, retrie
 
 **English** · [简体中文](./README.zh-CN.md)
 
-<br />
-
-<a href="https://fsiaonma.github.io/elpis-observe/demo/">
-  <img src="docs/assets/demo-preview.png" alt="elpis-observe dashboard preview showing trace overview, retrieval metrics, latency attribution, and cost estimates" width="960" />
-</a>
-
 </div>
 
 ---
 
 ## Why elpis-observe?
 
-Elpis handles trace collection on its own—Agent's `TraceService` and RAG's `RagTraceBuilder` write JSON files directly. **elpis-observe** injects no SDK, mutates no payload, and does just three things: **import, store, and visualize**.
+An Agent can return “shipped” even when `lookup_order` threw an exception. Observe shows both facts. Search by `runId`, follow delegations and inspect failed attempts before preparing a regression case. **Observe explains the run; Eval judges the task.** Any application can produce the supported JSON format. No runtime dependency on Elpis, model key, SDK or Eval service is required.
 
 | Principle | Behavior |
 | --- | --- |
 | **Verbatim records** | Raw payloads are stored untouched in SQLite with SHA-256 content hashes and idempotent import (keyed by project + Trace ID). Download original JSON from any trace detail page. |
-| **Honest timings** | RAG steps use exact `startTime` / `endTime`. Agent steps log on completion (`0 ms`), so inferred durations use the gap since the previous step, prefixed with `~` and explicitly labeled. |
+| **Timing evidence** | Elpis 2.2 intervals can be 0 ms. Distinguish recorded, estimated (`~`), ambiguous and unavailable durations. |
 | **Explicit costs** | Zero built-in prices. Configure per-1M token rates in Settings. Unpriced usage displays as **Unknown** (never `0`); partial pricing shows `≥ amount`; default-model estimates are tagged `est.`. |
 | **Local-first** | No accounts, no login, no external database, and no outbound telemetry. Binds to `127.0.0.1:8082` by default in both Node.js and Docker Compose. |
 
@@ -55,7 +49,7 @@ Try the interactive preview in your browser—no backend required:
 
 **[https://fsiaonma.github.io/elpis-observe/demo/](https://fsiaonma.github.io/elpis-observe/demo/)**
 
-The demo runs entirely client-side with bundled sample data (including Agent + RAG workspaces and side-by-side comparison). Changes stay in memory and reset on refresh.
+The static build uses synthetic records only. Built-in Agent applications and Eval previews are read-only. Try simulated import in a new demo application. RAG edits and price changes are in memory and reset on refresh. No visitor files, local directories or live API. The public links above point to the last published version, not necessarily this checkout.
 
 ## Quick Start
 
@@ -71,7 +65,24 @@ npm run build
 npm start          # http://127.0.0.1:8082
 ```
 
-Open `http://127.0.0.1:8082`, create a project (or sync a local `elpis-rag/data` directory), go to **Upload**, and drop trace files or an entire folder.
+Open `http://127.0.0.1:8082/projects`. An application is an existing project, not an Agent name. For separate environments create separate applications. Existing `/kbs`, `/kb/:id/*`, `/p/:id/*` and `/compare` links still work.
+
+### First run
+
+1. **Agent:** select **New application**, enter `orders`, then **Import → Agent traces → Elpis 2.2 intervals**. Save this synthetic example as `order.json` and import it:
+
+```json
+{"runId":"order-root","agentName":"orders","createdAt":"2026-12-01T08:00:00Z","input":"Track sample order","output":"已发货","steps":[{"type":"plan","startedAt":1796112000000,"endedAt":1796112000020,"model":"qa-model","usage":{"inputTokens":100,"outputTokens":20,"totalTokens":120}},{"type":"tool","name":"lookup_order","source":"mcp","startedAt":1796112000022,"endedAt":1796112000022,"error":{"code":"TOOL_ERROR","message":"Synthetic timeout"}}]}
+```
+
+2. Select **All** time, then open the failed-step card and `order-root`. Expect one root, an output, one failed call, a measured 0 ms tool and 120 tokens. Import the same ID in another application to keep it isolated. For the larger three-level example run `sh sdd/part2-agent-observability/qa.sh node sdd/part2-agent-observability/vectors.mjs` and import only the printed directory's `orders/` into a fresh application.
+3. **RAG:** use **RAG sync** for an allowed `elpis-rag/data` directory or use the RAG import tab. RAG-only and mixed projects retain document, chunk and comparison views. Agent files require an explicit target; only RAG supports KB auto-routing.
+
+### Prepare an Eval v1 case
+
+On an Agent root choose **Prepare Eval case**. Enter a suite (`shipping`), variant label (`before`), stable case ID (`shipping-1`, not a run ID), redacted input, `lookup_order` for both call and success rules, and `已发货` for the answer rule. Manually include the reviewed answer to evaluate it; omitting it is different from an empty answer. Preview the projected steps and warnings, confirm, then download **batch** and **origin** separately. Send only the batch to Eval. Keep the origin locally: application ID + source run ID are not an Eval report ID. Reuse the same suite, case, input and rules for `after`. Nothing is automatically sent to Eval.
+
+The preview accepts `stepsCalled`, `stepsSucceeded`, `outputNotEmpty` and `outputContainsAny`. Unsupported or incomplete evidence may be omitted with warnings or rejected. One case per export, ≤64 KiB, 100 projected steps, 4 levels, 8,192 output units. See the [input and export contract](sdd/part2-agent-observability/contract.md).
 
 ### Docker Compose
 
@@ -90,11 +101,12 @@ npm run dev
 # Run the interactive mock dashboard locally (no backend)
 npm run dev:demo -w dashboard
 
-# Build the static mock demo bundle
-npm run build:demo
+# Pages-style mock build. Both builds replace dashboard/dist; restore normal assets afterwards.
+VITE_BASE=/elpis-observe/demo/ npm run build:demo
+npm run build
 
-# Run all tests (Server: 42 via node --test, Dashboard: 43 via vitest)
-npm test
+# Run both test suites with isolated local paths
+sh sdd/part2-agent-observability/qa.sh npm test
 ```
 
 > [!WARNING]
@@ -112,20 +124,19 @@ npm test
 
 **Import rules:**
 
-- **Idempotent:** Keyed by `(project, traceId)` with SHA-256 content hashing. Unchanged uploads are skipped; modified records (e.g., re-exported after completion) replace the stored trace.
+- **Idempotent:** Same project, ID, record and timing mode are skipped. Changing content or mode replaces that record. Different sources cannot overwrite the same ID. Default 32 MiB/file, 500 files/request, 1,000 records/file, 10,000 steps/Agent record and 16 levels including the root.
 - **Isolated errors:** A malformed file or record never fails the rest of the batch. Detailed reasons are returned in the per-file upload report.
-- **Parent-child runs:** Agent `delegation` steps carry `childRunId`. Child runs automatically attach to their parent regardless of upload order, and are excluded from root request counts by default to avoid double-counting.
+- **Parent-child runs:** `delegation.childRunId` links within one application. Prefer embedded steps; fill missing branches from unique child files. Missing or conflicting evidence is flagged. Ambiguous edges (cycles, self-links, multiple parents) do not add child calls. Child files do not multiply root totals.
 - **Auto-routing:** `POST /api/uploads/auto` routes traces into projects by `knowledgeBaseId`, automatically creating a placeholder knowledge base if needed.
 - **Raw preservation:** Original JSON records are stored verbatim and can be downloaded from any trace detail page.
 
 ### CLI Examples
 
-Batch-upload a directory of traces into a project:
+Upload a reviewed Agent trace to an existing application:
 
 ```bash
-PROJECT=<PROJECT_ID>
-find .elpis/trace -name '*.json' -print0 \
-  | xargs -0 -n 50 sh -c 'curl -sS "http://127.0.0.1:8082/api/projects/'"$PROJECT"'/uploads" $(printf -- "-F files=@%s " "$@")' _
+PROJECT='replace-with-application-id'
+curl -sS -F timingMode=interval -F 'files=@order.json' "http://127.0.0.1:8082/api/projects/$PROJECT/uploads"
 ```
 
 Auto-route RAG traces by `knowledgeBaseId`:
@@ -155,25 +166,24 @@ All metrics are derived directly from the collected data and labeled clearly in 
 | `incomplete` | **Agent:** no `output` (either aborted on error or exported while still running; indistinguishable in source data). |
 | `blocked` | **Agent:** intercepted by a guardrail. |
 
-If an Agent run encounters a failed tool call but still produces a final answer, its status is `success` with the failed step count flagged alongside it.
+`blocked` takes precedence for a root guardrail, even with an output. `hasOutput` includes an explicit empty string. Neither it nor `success` means the task passed. Plans and rejected arguments are not executions. `TOOL_ERROR` / `SKILL_ERROR` identify execution failures; retry detection uses the next attempt of the same type and name in the same run. Run error rate and the share with execution errors divide by selected roots (null if none). Only `tool.source="mcp"` marks MCP. Optional `step.sandbox` with `executionId`, `operation` and `status` (`success|error|blocked`) is an application declaration, not sandbox execution by Observe.
 
 ### Latency
 
 - **RAG steps** record accurate `startTime` and `endTime`.
-- **Agent steps** are stamped on completion (`startedAt === endedAt`, recorded duration `0 ms`). The UI approximates elapsed time as the interval since the previous step ended, prefixed with `~` and marked as inferred. `delegation` steps carry real start/end timestamps.
-- **Trace total duration** = last step end time − start time.
-- **Percentiles** (`P50` / `P95` / `P99`) use the nearest-rank method across all root traces in the selected time range.
+- **Agent** `timingMode`: `auto` preserves positive intervals and flags equal endpoints as ambiguous. `interval` preserves a measured zero for Elpis 2.2.0. `legacy-point` estimates equal endpoints from the previous same-level end or origin, as does `auto` where possible. Missing/reversed endpoints are unavailable. Reading historical rows does not reinterpret them.
+- **Wall time** uses the valid start/end span, not the sum of overlapping steps. Nearest-rank P50/P95/P99 use only timed roots in the selected scope.
 
 ### Tokens & Cost
 
 - Tokens are read from Agent `plan` step `usage` and RAG `LLM Generation` step `output.usage`. Missing values display as **Not recorded**, never `0`.
 - **No prices are built in.** Configure input/output rates per 1M tokens in **Settings** to calculate cost.
 - Unpriced usage displays as **Unknown** (never `0`). Partially priced usage displays as `≥ amount`.
-- Agent traces do not include a model name. You may assign a **default model** per project; those tokens are priced using that model and labeled `est.`.
+- A missing model can use a labeled project default. A total without an input/output split cannot be priced. Explicit zero is not missing. Count each independent call once, not delegation summaries. The three-level fixture at synthetic rates 2/4 costs `(150 × 2 + 35 × 4) / 1,000,000 = 0.00044`.
 
 ### Sensitive Data
 
-Redaction happens on the collector side. For example, `elpis-rag` stores redacted prompts as `{ "redacted": true }`, which the UI renders as **Redacted** without attempting recovery. Access logs never record request bodies.
+**Redact before uploading.** SQLite, backups and raw downloads retain record contents, including any arguments, errors or secrets you leave in them. Raw is the JSON record, not the original file formatting or a safe export. Restrict `OBSERVE_ALLOWED_LOCAL_ROOTS` to a dedicated directory and protect the database. Eval projection does not automatically copy input, answer, arguments, error text, paths or sandbox IDs. Review tool names and all manually supplied fields too.
 
 ## Configuration
 
@@ -203,16 +213,17 @@ All endpoints return a standard envelope: `{ "success": true, "data": ... }` or 
 | `GET /api/health` | Health check (executes a live SQLite query) |
 | `GET` `POST /api/projects` | List projects / knowledge bases (with stats) · Create |
 | `GET` `PATCH` `DELETE /api/projects/:id` | Get · Update (`name`, `kbId`, `description`, `defaultModel`) · Delete project and all its data |
-| `POST /api/projects/:id/uploads` | Upload files (`multipart/form-data`, field `files`) |
+| `POST /api/projects/:id/uploads` | Upload files (`multipart/form-data`, `files`, optional `timingMode`) |
 | `GET /api/projects/:id/uploads` | List upload history |
 | `GET /api/projects/:id/uploads/:uploadId` | Get detailed per-file upload report |
 | `POST /api/uploads/auto` | Upload files and auto-route by `knowledgeBaseId` |
-| `GET /api/projects/:id/traces` | List traces (`q`, `status`, `source`, `name`, `model`, `hasError`, `includeChildren`, `from`, `to`, `sort`, `order`, `page`, `pageSize`) |
+| `GET /api/projects/:id/traces` | List traces (`q`, `status`, `source`, `name`, `model`, `hasError`, `hasExecutionError`, `hasOutput`, `includeChildren`, `from`, `to`, `sort`, `order`, `page`, `pageSize`) |
 | `GET /api/projects/:id/filters` | Available filter options (names, sources, models) |
 | `GET` `DELETE /api/projects/:id/traces/:traceId` | Get trace detail (with all spans) · Delete |
 | `GET /api/projects/:id/traces/:traceId/raw` | Download the verbatim uploaded JSON record |
 | `POST /api/projects/:id/purge` | Purge traces: `{ "before": <epochMs> }` or `{ "all": true }` |
-| `GET /api/projects/:id/analytics` | Overview & analytics (`from`, `to`, `tzOffsetMinutes`) |
+| `GET /api/projects/:id/analytics` | Root overview & analytics (`from`, `to`, `tzOffsetMinutes`, `source`, `name`) |
+| `POST /api/projects/:id/traces/:traceId/eval-preview` | Agent root only. `{suite, variant:{label}, caseId, input, assert, output?}` → `{batch, origin, warnings}`; not stored |
 | `GET /api/projects/:id/documents` | Document & chunk quality analysis |
 | `GET /api/compare` | Compare knowledge bases (`ids`, `from`, `to`, `tzOffsetMinutes`; defaults to first 6) |
 | `GET /api/sync/status` | Local sync status, allowed roots, and last report |
