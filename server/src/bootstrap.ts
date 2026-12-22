@@ -17,6 +17,7 @@ export async function createApp(
 ): Promise<NestExpressApplication> {
   const app = await NestFactory.create<NestExpressApplication>(AppModule.register(config), {
     ...(options.logger === false ? { logger: false } : {}),
+    forceCloseConnections: true,
   });
   const logger = new Logger('HTTP');
 
